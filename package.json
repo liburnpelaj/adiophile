@@ -1,0 +1,74 @@
+{
+  "name": "adiophile",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "Adiophile — Electron music player",
+  "homepage": "https://github.com/liburnpelaj/adiophile",
+  "author": "Adiophile <dev@example.com>",
+  "desktopName": "Adiophile",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:mac": "electron-builder --mac",
+    "build:mac:arm": "electron-builder --mac --arm64",
+    "build:mac:intel": "electron-builder --mac --x64",
+    "build:linux": "electron-builder --linux deb AppImage --x64",
+    "build:win": "electron-builder --win --x64",
+    "build:all": "electron-builder -mwl",
+    "release:patch": "npm version patch --no-git-tag-version && electron-builder -mwl --publish always",
+    "release:minor": "npm version minor --no-git-tag-version && electron-builder -mwl --publish always",
+    "release:major": "npm version major --no-git-tag-version && electron-builder -mwl --publish always",
+    "release:win:patch": "npm version patch --no-git-tag-version && electron-builder --win --x64 --publish always",
+    "release:linux:patch": "npm version patch --no-git-tag-version && electron-builder --linux deb AppImage --x64 --publish always",
+    "release:mac:patch": "npm version patch --no-git-tag-version && electron-builder --mac --publish always"
+  },
+  "dependencies": {
+    "electron-log": "^5.4.4",
+    "electron-updater": "^6.8.12",
+    "music-metadata": "^12.5.0"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.1"
+  },
+  "build": {
+    "appId": "com.adiophile.desktop",
+    "productName": "Adiophile",
+    "directories": { "output": "dist/${os}" },
+    "asar": true,
+    "files": ["**/*", "!dist", "!release", "!*.map"],
+    "publish": [{ "provider": "github", "owner": "liburnpelaj", "repo": "adiophile" }],
+    "fileAssociations": [
+      { "ext": "mp3", "name": "MP3 Audio", "role": "Viewer" },
+      { "ext": "flac", "name": "FLAC Audio", "role": "Viewer" },
+      { "ext": "wav", "name": "WAV Audio", "role": "Viewer" },
+      { "ext": "m4a", "name": "M4A Audio", "role": "Viewer" },
+      { "ext": "aac", "name": "AAC Audio", "role": "Viewer" },
+      { "ext": "ogg", "name": "OGG Audio", "role": "Viewer" },
+      { "ext": "opus", "name": "Opus Audio", "role": "Viewer" },
+      { "ext": "aiff", "name": "AIFF Audio", "role": "Viewer" }
+    ],
+    "mac": {
+      "category": "public.app-category.music",
+      "icon": "assets/icon.icns",
+      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false
+    },
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Audio;Music;Player",
+      "maintainer": "Adiophile <dev@example.com>",
+      "syncDesktopName": true
+    },
+    "dmg": {
+      "title": "Adiophile Installer",
+      "contents": [
+        { "x": 130, "y": 180, "type": "file" },
+        { "x": 410, "y": 180, "type": "link", "path": "/Applications" }
+      ]
+    }
+  }
+}

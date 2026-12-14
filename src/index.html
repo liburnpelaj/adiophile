@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self' file: data: blob:; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; media-src 'self' file: data: blob:; connect-src 'self' https: http:;"
+  />
+  <title>Adiophile</title>
+  <link rel="stylesheet" href="./styles/theme-variables.css" />
+  <link rel="stylesheet" href="./styles/app-shell.css" />
+  <link rel="stylesheet" href="./styles/library-views.css" />
+  <link rel="stylesheet" href="./styles/player.css" />
+</head>
+<body>
+  <div id="adiophile-root">
+    <div class="boot-splash" aria-live="polite">
+      <div class="boot-icon-wrap">
+        <img id="boot-app-icon" class="boot-icon" alt="Adiophile" />
+      </div>
+      <div class="boot-label">Loading library…</div>
+    </div>
+  </div>
+  <script>
+    (async () => {
+      const bootIcon = document.getElementById('boot-app-icon');
+      if (!bootIcon) return;
+
+      const fallbackSvg =
+        'data:image/svg+xml;utf8,' +
+        encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">' +
+            '<rect width="64" height="64" rx="16" fill="#1d142b"/>' +
+            '<circle cx="32" cy="32" r="20" stroke="#c084fc" stroke-width="3"/>' +
+            '<circle cx="32" cy="32" r="5" fill="#e9d5ff"/>' +
+            '<path d="M32 16a16 16 0 0 1 16 16" stroke="#a855f7" stroke-width="3" stroke-linecap="round"/>' +
+          '</svg>'
+        );
+
+      bootIcon.src = fallbackSvg;
+
+      if (window.adiophile?.appIconUrl) {
+        bootIcon.src = window.adiophile.appIconUrl;
+      } else if (typeof window.adiophile?.getIconDataUrl === 'function') {
+        try {
+          const url = await window.adiophile.getIconDataUrl();
+          if (url && bootIcon.isConnected) bootIcon.src = url;
+        } catch (_) {
+          // Keep fallbackSvg on error
+        }
+      }
+    })();
+  </script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

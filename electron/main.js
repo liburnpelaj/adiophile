@@ -14,13 +14,30 @@ const isMac = process.platform === 'darwin', isWin = process.platform === 'win32
 const USER_AGENT = `Adiophile/${app.getVersion()} (contact@adiophile.local)`;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const pendingOpenedPaths = [];
-let mainWindow = null, isQuitting = false, sleepBlockerId = null;
+let mainWindow = null, isQuitting = false, sleepBlockerId = null, isCheckingUpdate = false, isInstallingUpdate = false;
 
-let updateState = { status: 'idle', version: null, currentVersion: app.getVersion(), percent: 0, message: '' };
+let updateState = { status: 'idle', version: null, currentVersion: app.getVersion(), percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' };
 
 function broadcastUpdateState(nextState = {}) {
   updateState = { ...updateState, currentVersion: app.getVersion(), ...nextState };
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) mainWindow.webContents.send('update:status', updateState);
+}
+
+async function triggerUpdateCheck() {
+  if (!app.isPackaged) { broadcastUpdateState({ status: 'dev-mode', percent: 0, message: '' }); return updateState; }
+  if (isCheckingUpdate) return updateState;
+  isCheckingUpdate = true;
+  broadcastUpdateState({ status: 'checking', percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' });
+  try {
+    await autoUpdater.checkForUpdates();
+    if (updateState.status === 'checking') broadcastUpdateState({ status: 'up-to-date', message: '' });
+  } catch (err) {
+    log.error('autoUpdater check failed:', err);
+    broadcastUpdateState({ status: 'error', message: err?.message || 'Unable to check for updates.' });
+  } finally {
+    isCheckingUpdate = false;
+  }
+  return updateState;
 }
 
 function setupAutoUpdater() {
@@ -30,15 +47,28 @@ function setupAutoUpdater() {
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => broadcastUpdateState({ status: 'checking', message: '' }));
-  autoUpdater.on('update-available', (info) => broadcastUpdateState({ status: 'available', version: info?.version || null, percent: 0, message: '' }));
-  autoUpdater.on('update-not-available', (info) => broadcastUpdateState({ status: 'up-to-date', version: info?.version || app.getVersion(), percent: 0, message: '' }));
-  autoUpdater.on('download-progress', (progress) => broadcastUpdateState({ status: 'downloading', percent: Math.round(progress?.percent || 0), message: '' }));
-  autoUpdater.on('update-downloaded', (info) => broadcastUpdateState({ status: 'downloaded', version: info?.version || null, percent: 100, message: '' }));
-  autoUpdater.on('error', (err) => { log.error('autoUpdater error:', err); broadcastUpdateState({ status: 'error', message: err?.message || 'Unable to check for updates.' }); });
+  autoUpdater.on('update-available', (info) => broadcastUpdateState({ status: 'available', version: info?.version || null, percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' }));
+  autoUpdater.on('update-not-available', (info) => broadcastUpdateState({ status: 'up-to-date', version: info?.version || app.getVersion(), percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' }));
+  autoUpdater.on('download-progress', (progress) => broadcastUpdateState({
+    status: 'downloading',
+    percent: Math.max(0, Math.min(100, Math.round(progress?.percent || 0))),
+    bytesPerSecond: Number(progress?.bytesPerSecond) || 0,
+    transferred: Number(progress?.transferred) || 0,
+    total: Number(progress?.total) || 0,
+    message: ''
+  }));
+  autoUpdater.on('update-downloaded', (info) => {
+    isInstallingUpdate = false;
+    broadcastUpdateState({ status: 'downloaded', version: info?.version || null, percent: 100, message: '' });
+  });
+  autoUpdater.on('error', (err) => {
+    isInstallingUpdate = false;
+    log.error('autoUpdater error:', err);
+    broadcastUpdateState({ status: 'error', message: err?.message || 'Unable to check for updates.' });
+  });
 
-  if (app.isPackaged) {
-    autoUpdater.checkForUpdates().catch((err) => { log.error('Initial update check failed:', err); broadcastUpdateState({ status: 'error', message: err?.message || 'Update check failed.' }); });
-  } else broadcastUpdateState({ status: 'dev-mode' });
+  if (app.isPackaged) triggerUpdateCheck().catch(() => {});
+  else broadcastUpdateState({ status: 'dev-mode' });
 }
 
 const getAppIconPath = () => {
@@ -394,14 +424,22 @@ ipcMain.handle('store:load', () => loadState(app));
 ipcMain.handle('store:save', (_e, payload) => saveState(app, payload));
 
 ipcMain.handle('update:getState', () => updateState);
-ipcMain.handle('update:check', async () => {
-  if (!app.isPackaged) { broadcastUpdateState({ status: 'dev-mode' }); return updateState; }
-  await autoUpdater.checkForUpdates();
-  return updateState;
-});
+ipcMain.handle('update:check', () => triggerUpdateCheck());
 ipcMain.handle('update:install', () => {
-  if (!app.isPackaged) return false;
-  isQuitting = true; setSleepBlocker(false); autoUpdater.quitAndInstall(false, true); return true;
+  if (!app.isPackaged || updateState.status !== 'downloaded' || isInstallingUpdate) return false;
+  isInstallingUpdate = true;
+  isQuitting = true;
+  setSleepBlocker(false);
+  try {
+    autoUpdater.quitAndInstall(false, true);
+    return true;
+  } catch (err) {
+    isInstallingUpdate = false;
+    isQuitting = false;
+    log.error('quitAndInstall failed:', err);
+    broadcastUpdateState({ status: 'error', message: err?.message || 'Unable to launch installer.' });
+    return false;
+  }
 });
 
 app.whenReady().then(() => {

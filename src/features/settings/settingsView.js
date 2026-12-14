@@ -4,35 +4,148 @@ import { resetTracksPagination } from '../home/homeView.js';
 import { createIcon } from '../../ui/icons.js';
 
 const TAB_DEFS = [['home', 'Tracks'], ['albums', 'Albums'], ['playlists', 'Playlists']];
+const CHECK_TIMEOUT_MS = 25000, PROGRESS_THROTTLE_MS = 120;
+
 let isBusy = false, statusMessage = '', statusIsError = false, uidCounter = 0;
-let updateState = { status: 'idle', version: null, currentVersion: null, percent: 0, message: '' };
-let updateListenerBound = false;
+let updateState = { status: 'idle', version: null, currentVersion: null, percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '', checkedAt: null };
+let updateListenerBound = false, isInstallingUpdate = false, activeCheckSeq = 0, checkTimeoutId = null, lastProgressDomUpdateAt = 0;
+let mountedContainer = null, updateDescEl = null, updateControlWrapEl = null;
 
 const nextUid = (p) => `${p}-${++uidCounter}`;
 const stopAndReset = () => { disposeAudioEngine(); initAudioEngine(); };
+const truncateText = (str, max = 120) => (str.length <= max ? str : `${str.slice(0, max - 1).trimEnd()}…`);
+
+function clearCheckTimeout() {
+  if (checkTimeoutId !== null) { clearTimeout(checkTimeoutId); checkTimeoutId = null; }
+}
+
+function formatSpeed(bps) {
+  const n = Number(bps) || 0;
+  if (n <= 0) return '';
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB/s`;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB/s`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB/s`;
+  return `${Math.round(n)} B/s`;
+}
+
+function formatBytes(b) {
+  const n = Number(b);
+  if (!Number.isFinite(n) || n <= 0) return n === 0 ? '0 B' : '';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+function formatRelativeCheckTime(ts) {
+  if (!ts || !Number.isFinite(ts)) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 10) return 'Checked just now';
+  if (sec < 60) return `Checked ${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `Checked ${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `Checked ${hr}h ago`;
+  return `Checked ${Math.floor(hr / 24)}d ago`;
+}
+
+function normalizeUpdatePayload(p) {
+  if (!p || typeof p !== 'object') return {};
+  const next = { ...p };
+  if (typeof next.percent === 'number' && Number.isFinite(next.percent)) next.percent = Math.max(0, Math.min(100, Math.round(next.percent)));
+  if (next.status === 'up-to-date' || next.status === 'downloaded' || next.status === 'error') next.checkedAt = Date.now();
+  return next;
+}
+
+function friendlyUpdateError(rawMsg = '') {
+  const m = String(rawMsg || '').trim();
+  if (!m) return 'Could not reach release server. Check connection and retry.';
+  if (/net::ERR_INTERNET_DISCONNECTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network/i.test(m)) return 'Offline or network unreachable. Reconnect and retry.';
+  if (/404|releases\.atom|latest\.yml|latest-linux\.yml/i.test(m)) return 'No release manifest published yet for this platform.';
+  if (/403|rate limit/i.test(m)) return 'GitHub rate limit reached. Wait a moment and retry.';
+  if (/sha512|checksum|signature|code signature/i.test(m)) return 'Package verification failed. Download manually.';
+  return truncateText(m.replace(/\s+/g, ' '), 120);
+}
+
+function getUpdateDescription() {
+  const cur = updateState.currentVersion ? `v${updateState.currentVersion}` : 'Current version';
+  const ver = updateState.version ? `v${updateState.version}` : 'new version';
+  const pct = Math.max(0, Math.min(100, Number(updateState.percent) || 0));
+  const speed = formatSpeed(updateState.bytesPerSecond);
+  const sizeDetail = updateState.total > 0 ? `${formatBytes(updateState.transferred)} / ${formatBytes(updateState.total)}` : '';
+  const metaParts = [speed, sizeDetail].filter(Boolean).join(' · ');
+  const checkedLabel = formatRelativeCheckTime(updateState.checkedAt);
+
+  if (isInstallingUpdate) return `${cur} → ${ver}: Quitting and launching installer…`;
+
+  switch (updateState.status) {
+    case 'checking':
+      return `${cur} · Checking GitHub releases for updates…`;
+    case 'available':
+      return `${cur} → ${ver} found · Preparing background download…`;
+    case 'downloading':
+      return `${cur} → ${ver} · Downloading ${pct}%${metaParts ? ` (${metaParts})` : ''}`;
+    case 'downloaded':
+      return `${cur} → ${ver} downloaded · Ready to restart and install${checkedLabel ? ` · ${checkedLabel}` : ''}.`;
+    case 'up-to-date':
+      return `${cur} · You are on the latest release${checkedLabel ? ` · ${checkedLabel}` : ''}.`;
+    case 'dev-mode':
+      return `${cur} · Dev build — auto-updates require a packaged installer.`;
+    case 'error':
+      return `${cur} · ${friendlyUpdateError(updateState.message)}${checkedLabel ? ` · ${checkedLabel}` : ''}`;
+    default:
+      return `${cur} · Automatic checks on launch plus manual check anytime${checkedLabel ? ` · ${checkedLabel}` : ''}.`;
+  }
+}
+
+function patchProgressDomOnly() {
+  if (!updateDescEl || !updateControlWrapEl || !updateDescEl.isConnected || !updateControlWrapEl.isConnected) return false;
+  if (updateState.status !== 'downloading') return false;
+  const pct = Math.max(0, Math.min(100, Number(updateState.percent) || 0));
+  const fill = updateControlWrapEl.querySelector('.update-progress-fill');
+  const meter = updateControlWrapEl.querySelector('.update-progress-track');
+  const btn = updateControlWrapEl.querySelector('button');
+  if (!fill || !meter || !btn) return false;
+  fill.style.width = `${pct}%`;
+  meter.setAttribute('aria-valuenow', String(pct));
+  btn.textContent = `Downloading ${pct}%`;
+  updateDescEl.textContent = getUpdateDescription();
+  return true;
+}
+
+function handleIncomingUpdateState(payload, { fromStream = false } = {}) {
+  if (!payload || typeof payload !== 'object') return;
+  const prevStatus = updateState.status;
+  const normalized = normalizeUpdatePayload(payload);
+  const nextStatus = normalized.status || prevStatus;
+
+  if (fromStream && nextStatus !== 'checking') clearCheckTimeout();
+  if (nextStatus === 'downloaded' || nextStatus === 'error' || nextStatus === 'up-to-date' || nextStatus === 'dev-mode') isInstallingUpdate = false;
+
+  updateState = { ...updateState, ...normalized };
+
+  if (fromStream && nextStatus === 'downloading' && prevStatus === 'downloading') {
+    const now = Date.now(), pct = updateState.percent;
+    if (pct === 0 || pct === 100 || now - lastProgressDomUpdateAt >= PROGRESS_THROTTLE_MS) {
+      lastProgressDomUpdateAt = now;
+      if (patchProgressDomOnly()) return;
+    } else return;
+  }
+  notify();
+}
 
 function ensureUpdateListener() {
   if (updateListenerBound || !window.adiophile) return;
   updateListenerBound = true;
   if (typeof window.adiophile.getUpdateState === 'function') {
-    window.adiophile.getUpdateState().then((s) => { if (s && typeof s === 'object') { updateState = { ...updateState, ...s }; notify(); } }).catch(() => {});
+    window.adiophile.getUpdateState().then((s) => {
+      if (!s || typeof s !== 'object') return;
+      if (updateState.status === 'checking' && s.status === 'checking') return;
+      handleIncomingUpdateState(s, { fromStream: false });
+    }).catch(() => {});
   }
   if (typeof window.adiophile.onUpdateStatus === 'function') {
-    window.adiophile.onUpdateStatus((p) => { if (p && typeof p === 'object') { updateState = { ...updateState, ...p }; notify(); } });
-  }
-}
-
-function getUpdateDescription() {
-  const cur = updateState.currentVersion ? `Current v${updateState.currentVersion} · ` : '';
-  switch (updateState.status) {
-    case 'checking': return `${cur}Checking for updates...`;
-    case 'available': return `${cur}Update v${updateState.version || 'new'} found — downloading...`;
-    case 'downloading': return `${cur}Downloading v${updateState.version || 'update'} (${updateState.percent ?? 0}%)...`;
-    case 'downloaded': return `${cur}Update v${updateState.version || 'new'} ready to install.`;
-    case 'up-to-date': return `${cur}You are on the latest version.`;
-    case 'dev-mode': return `${cur}Dev build — test auto-updates using a packaged installer.`;
-    case 'error': return `${cur}Update error: ${updateState.message || 'Check failed.'}`;
-    default: return `${cur}Automatic checks on launch plus manual check anytime.`;
+    window.adiophile.onUpdateStatus((p) => handleIncomingUpdateState(p, { fromStream: true }));
   }
 }
 
@@ -44,12 +157,13 @@ function createSectionHeader(eyebrowText, titleText) {
   return header;
 }
 
-function createSettingRow({ labelText, subText, control, rowClass = 'param-card settings-inner-card', labelId = null }) {
+function createSettingRow({ labelText, subText, control, rowClass = 'param-card settings-inner-card', labelId = null, subLive = false }) {
   const row = document.createElement('div'); row.className = rowClass;
   const info = document.createElement('div'); info.className = 'param-info-col';
   const label = document.createElement('div'); label.className = 'param-label'; label.textContent = labelText;
   if (labelId) label.id = labelId;
   const sub = document.createElement('div'); sub.className = 'param-sub'; sub.textContent = subText;
+  if (subLive) { sub.setAttribute('role', 'status'); sub.setAttribute('aria-live', 'polite'); }
   info.append(label, sub);
   row.append(info, control);
   return { row, info, label, sub };
@@ -132,7 +246,131 @@ function ensureVisibleTabsSafe() {
   if (TAB_DEFS.filter(([k]) => state.visibleTabs[k] !== false).length === 0) state.visibleTabs.home = true;
 }
 
+function buildUpdateControl() {
+  const st = updateState.status;
+  const pct = Math.max(0, Math.min(100, Number(updateState.percent) || 0));
+  const isDevMode = st === 'dev-mode';
+  const isDownloaded = st === 'downloaded';
+  const isDownloading = st === 'downloading';
+  const isChecking = st === 'checking' || st === 'available';
+  const isError = st === 'error';
+  const disabled = isDevMode || isInstallingUpdate || isChecking || isDownloading;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'param-actions-row update-control-wrap';
+  updateControlWrapEl = wrap;
+
+  if (isDownloading) {
+    const meter = document.createElement('div');
+    meter.className = 'update-progress-track';
+    meter.setAttribute('role', 'progressbar');
+    meter.setAttribute('aria-label', 'Update download progress');
+    meter.setAttribute('aria-valuemin', '0');
+    meter.setAttribute('aria-valuemax', '100');
+    meter.setAttribute('aria-valuenow', String(pct));
+    const fill = document.createElement('div');
+    fill.className = 'update-progress-fill';
+    fill.style.width = `${pct}%`;
+    meter.appendChild(fill);
+    wrap.appendChild(meter);
+  }
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `small-pill-btn no-drag ${isDownloaded ? 'active-pill' : ''}`;
+  btn.disabled = disabled;
+  btn.textContent = isInstallingUpdate
+    ? 'Installing…'
+    : isDownloaded
+      ? 'Restart & Install'
+      : isDevMode
+        ? 'Dev Build'
+        : isChecking
+          ? 'Checking…'
+          : isDownloading
+            ? `Downloading ${pct}%`
+            : isError
+              ? 'Retry Check'
+              : 'Check for Updates';
+
+  btn.addEventListener('click', async () => {
+    if (disabled) return;
+    if (!window.adiophile) return void setStatus('Updater bridge unavailable in this build.', true);
+
+    if (updateState.status === 'downloaded') {
+      if (typeof window.adiophile.installUpdate !== 'function') {
+        handleIncomingUpdateState({ status: 'error', message: 'Installer action unavailable in this build.' }, { fromStream: true });
+        return;
+      }
+      isInstallingUpdate = true;
+      notify();
+      try {
+        const ok = await window.adiophile.installUpdate();
+        if (ok === false) {
+          isInstallingUpdate = false;
+          handleIncomingUpdateState({ status: 'error', message: 'Could not launch installer automatically.' }, { fromStream: true });
+        }
+      } catch (err) {
+        isInstallingUpdate = false;
+        handleIncomingUpdateState({ status: 'error', message: err?.message || 'Install failed.' }, { fromStream: true });
+      }
+      return;
+    }
+
+    if (typeof window.adiophile.checkForUpdates !== 'function') {
+      handleIncomingUpdateState({ status: 'error', message: 'Update check unavailable in this build.' }, { fromStream: true });
+      return;
+    }
+
+    const seq = ++activeCheckSeq;
+    clearCheckTimeout();
+    lastProgressDomUpdateAt = 0;
+    updateState = { ...updateState, status: 'checking', percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' };
+    notify();
+
+    checkTimeoutId = setTimeout(() => {
+      checkTimeoutId = null;
+      if (seq === activeCheckSeq && updateState.status === 'checking') {
+        handleIncomingUpdateState({ status: 'error', message: 'Update check timed out. Try again.' }, { fromStream: true });
+      }
+    }, CHECK_TIMEOUT_MS);
+
+    try {
+      const next = await window.adiophile.checkForUpdates();
+      if (seq !== activeCheckSeq) return;
+
+      if (!next || typeof next !== 'object') {
+        clearCheckTimeout();
+        if (updateState.status === 'checking') {
+          updateState = { ...updateState, status: 'idle', message: '' };
+          notify();
+        }
+        return;
+      }
+
+      const normalized = normalizeUpdatePayload(next);
+      if (normalized.status && normalized.status !== 'checking') {
+        clearCheckTimeout();
+        updateState = { ...updateState, ...normalized };
+        notify();
+      } else if (updateState.status !== 'checking') {
+        clearCheckTimeout();
+        updateState = { ...updateState, ...normalized, status: updateState.status };
+        notify();
+      }
+    } catch (err) {
+      if (seq !== activeCheckSeq) return;
+      clearCheckTimeout();
+      handleIncomingUpdateState({ status: 'error', message: err?.message || 'Update check failed.' }, { fromStream: true });
+    }
+  });
+
+  wrap.appendChild(btn);
+  return wrap;
+}
+
 export function renderSettingsView(container) {
+  mountedContainer = container;
   if (typeof state.gaplessEnabled !== 'boolean') state.gaplessEnabled = true;
   ensureVisibleTabsSafe();
   ensureUpdateListener();
@@ -156,7 +394,7 @@ export function renderSettingsView(container) {
   const actionButtons = [];
 
   if (state.musicFolder) {
-    const rescanBtn = document.createElement('button'); rescanBtn.type = 'button'; rescanBtn.className = 'small-pill-btn no-drag'; rescanBtn.textContent = isBusy ? 'Working...' : 'Rescan';
+    const rescanBtn = document.createElement('button'); rescanBtn.type = 'button'; rescanBtn.className = 'small-pill-btn no-drag'; rescanBtn.textContent = isBusy ? 'Working…' : 'Rescan';
     rescanBtn.disabled = isBusy;
     rescanBtn.addEventListener('click', () => runWithBusy(async () => {
       if (!window.adiophile?.scanFolder) return void setStatus('Music folder scanner unavailable in this build.', true);
@@ -171,7 +409,7 @@ export function renderSettingsView(container) {
     folderActions.appendChild(rescanBtn); actionButtons.push(rescanBtn);
   }
 
-  const verifyBtn = document.createElement('button'); verifyBtn.type = 'button'; verifyBtn.className = 'small-pill-btn no-drag'; verifyBtn.textContent = isBusy ? 'Checking...' : 'Check Files';
+  const verifyBtn = document.createElement('button'); verifyBtn.type = 'button'; verifyBtn.className = 'small-pill-btn no-drag'; verifyBtn.textContent = isBusy ? 'Checking…' : 'Check Files';
   verifyBtn.disabled = isBusy;
   verifyBtn.addEventListener('click', () => runWithBusy(runMissingFilesCheck, actionButtons));
 
@@ -293,35 +531,15 @@ export function renderSettingsView(container) {
 
   panel.appendChild(createSectionHeader('Application', 'Updates'));
 
-  const isDownloaded = updateState.status === 'downloaded';
-  const isWorking = updateState.status === 'checking' || updateState.status === 'downloading';
-
-  const updateBtn = document.createElement('button');
-  updateBtn.type = 'button';
-  updateBtn.className = `small-pill-btn no-drag ${isDownloaded ? 'active-pill' : ''}`;
-  updateBtn.disabled = isWorking;
-  updateBtn.textContent = isDownloaded ? 'Restart & Install' : updateState.status === 'checking' ? 'Checking...' : updateState.status === 'downloading' ? `Downloading ${updateState.percent ?? 0}%` : 'Check for Updates';
-
-  updateBtn.addEventListener('click', async () => {
-    if (!window.adiophile) return void setStatus('Updater bridge unavailable in this build.', true);
-    if (isDownloaded) { await window.adiophile.installUpdate?.(); return; }
-    updateState = { ...updateState, status: 'checking', message: '' };
-    notify();
-    try {
-      const next = await window.adiophile.checkForUpdates?.();
-      if (next && typeof next === 'object') { updateState = { ...updateState, ...next }; notify(); }
-    } catch (err) {
-      updateState = { ...updateState, status: 'error', message: err?.message || 'Update check failed.' };
-      notify();
-    }
-  });
-
-  const { row: updateCard } = createSettingRow({
+  const { row: updateCard, sub: updateSub } = createSettingRow({
     labelText: 'App Updates',
     subText: getUpdateDescription(),
-    control: updateBtn
+    control: buildUpdateControl(),
+    subLive: true
   });
+  updateDescEl = updateSub;
 
   panel.appendChild(updateCard);
-  container.appendChild(panel);
+  if (mountedContainer) mountedContainer.appendChild(panel);
+  else container.appendChild(panel);
 }

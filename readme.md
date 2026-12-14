@@ -51,8 +51,6 @@ npm start
 | `npm run build:linux` | Build Linux `AppImage` and `.deb` packages |
 | `npm run build:all` | Build installers across supported platforms |
 
-> **Platform Icons:** Place `assets/icon.ico` for Windows, `assets/icon.icns` for macOS, and `assets/icon.png` for Linux inside `assets/` before packaging.
-
 ---
 
 ## Shortcuts & Diagnostics

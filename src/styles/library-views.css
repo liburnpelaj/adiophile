@@ -288,3 +288,6 @@
 @media (prefers-reduced-motion:reduce){
   .album-item,.artist-card,.track-item,.home-shelf-card,.home-mix-card,.apple-playlist-tile{transition:none!important;animation:none!important}
 }
+.update-control-wrap { align-items: center; gap: 10px; }
+.update-progress-track { width: 110px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+.update-progress-fill { height: 100%; background: #c084fc; transition: width 160ms ease; }

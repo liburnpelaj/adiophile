@@ -14,21 +14,75 @@ let shufflePlayedInCycle = new Set(), failedTrackIdsThisPass = new Set();
 let countedPlayForTrackId = null, accumulatedListenedSec = 0, lastListenSampleTime = null;
 
 const allKnownTracks = () => [...state.tracks, ...(state.externalTracks || [])];
+
+function encodePathSegments(pathStr = '') {
+  return pathStr
+    .split('/')
+    .map((seg, idx) => {
+      if (!seg) return '';
+      if (idx === 0 && /^[a-zA-Z]:$/.test(seg)) return seg.toUpperCase();
+      try {
+        return encodeURIComponent(decodeURIComponent(seg));
+      } catch (_) {
+        return encodeURIComponent(seg);
+      }
+    })
+    .join('/');
+}
+
 function resolveMediaSrc(val, isAudio = false) {
   if (typeof val !== 'string' || !val.trim()) return '';
-  const trimmed = val.trim();
-  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
-  if (/^file:\/\//i.test(trimmed)) {
-    const fixed = trimmed.replace(/\\/g, '/');
-    if (/^file:\/\/[a-zA-Z]:\//.test(fixed)) return encodeURI(decodeURI(fixed.replace(/^file:\/\//i, 'file:///')));
-    return encodeURI(decodeURI(fixed));
+  const raw = val.trim();
+
+  if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
+
+  if (/^adiophile-media:/i.test(raw)) {
+    const cleaned = raw.replace(/\\/g, '/');
+    try {
+      const parsed = new URL(cleaned);
+      const paramPath = parsed.searchParams.get('path');
+      if (paramPath) {
+        const normParam = paramPath.replace(/\\/g, '/').replace(/^\/+([a-zA-Z]:\/)/, (_m, d) => `${d[0].toUpperCase()}${d.slice(1)}`);
+        return `adiophile-media://local/${encodePathSegments(normParam)}`;
+      }
+      const normPathname = parsed.pathname.replace(/^\/+([a-zA-Z]:\/)/, (_m, d) => `${d[0].toUpperCase()}${d.slice(1)}`);
+      return `adiophile-media://${parsed.hostname || 'local'}${normPathname.startsWith('/') ? '' : '/'}${encodePathSegments(normPathname)}`;
+    } catch (_) {
+      return cleaned;
+    }
   }
-  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return encodeURI(`file:///${trimmed.replace(/\\/g, '/').replace(/^\/+/, '')}`);
-  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
-  return isAudio ? encodeURI(trimmed.replace(/\\/g, '/')) : '';
+
+  if (/^file:\/\//i.test(raw)) {
+    const fixed = raw.replace(/\\/g, '/').replace(/^(file:\/\/\/?)([a-zA-Z]:)?/i, (_m, _p, drive) => {
+      const cleanDrive = drive ? `${drive[0].toUpperCase()}${drive.slice(1)}/` : '';
+      return `file:///${cleanDrive}`;
+    }).replace(/([^:]\/)\/+/g, '$1');
+    try {
+      const u = new URL(fixed);
+      const pathname = u.pathname.replace(/^\/([a-zA-Z]:\/)/, '$1');
+      return `file:///${encodePathSegments(pathname)}`;
+    } catch (_) {
+      return fixed;
+    }
+  }
+
+  const normalized = raw.replace(/\\/g, '/').replace(/^\/+([a-zA-Z]:\/)/, (_m, d) => `${d[0].toUpperCase()}${d.slice(1)}`);
+  if (/^[a-zA-Z]:\//.test(normalized)) {
+    return `adiophile-media://local/${encodePathSegments(normalized)}`;
+  }
+  if (normalized.startsWith('/')) {
+    return `adiophile-media://local${encodePathSegments(normalized)}`;
+  }
+  return isAudio ? encodePathSegments(normalized) : '';
 }
+
 const resolveMediaImageSrc = (cover) => resolveMediaSrc(cover, false);
-const resolveAudioSrc = (fileUrl) => resolveMediaSrc(fileUrl, true);
+const resolveAudioSrc = (trackOrUrl) => {
+  if (!trackOrUrl) return '';
+  if (typeof trackOrUrl === 'string') return resolveMediaSrc(trackOrUrl, true);
+  return resolveMediaSrc(trackOrUrl.fileUrl || trackOrUrl.filePath || '', true);
+};
+
 function toMediaSessionArtworkSrc(cover) {
   const resolved = resolveMediaImageSrc(cover);
   if (!resolved || /^file:\/\//i.test(resolved)) return null;
@@ -135,7 +189,7 @@ function schedulePersist(delayMs = 900, includeTracks = false) {
 }
 function clearPreloadState() { preloadedTrackId = null; preloadedSrc = ''; try { preloadAudioEl.pause(); preloadAudioEl.removeAttribute('src'); } catch (_) {} }
 export function preloadNextTrack() {
-  const { explicit, upcoming } = getUpcomingPlan(), upcomingTrack = explicit[0]?.track || upcoming[0]?.track || null, resolvedUpcomingSrc = resolveAudioSrc(upcomingTrack?.fileUrl);
+  const { explicit, upcoming } = getUpcomingPlan(), upcomingTrack = explicit[0]?.track || upcoming[0]?.track || null, resolvedUpcomingSrc = resolveAudioSrc(upcomingTrack);
   if (!upcomingTrack || !resolvedUpcomingSrc || upcomingTrack.id === state.currentTrackId) return;
   if (preloadedTrackId === upcomingTrack.id && preloadedSrc === resolvedUpcomingSrc) return;
   preloadedTrackId = upcomingTrack.id; preloadedSrc = resolvedUpcomingSrc; preloadAudioEl.src = resolvedUpcomingSrc; preloadAudioEl.load();
@@ -252,7 +306,7 @@ export function setScrubbingState(scrubbing, previewSeconds = null) {
   if (!isScrubbingSeek) { lastListenSampleTime = audioEl.currentTime || 0; syncSmoothProgressLoop(); }
 }
 export function commitSeekSeconds(targetSeconds) {
-  const track = getCurrentTrack(), resolvedSrc = resolveAudioSrc(track?.fileUrl);
+  const track = getCurrentTrack(), resolvedSrc = resolveAudioSrc(track);
   if (!track || !resolvedSrc) return;
   const duration = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : track.duration || 0, clamped = Math.max(0, Math.min(duration || targetSeconds, Number(targetSeconds) || 0));
   if (seekRafId) cancelAnimationFrame(seekRafId);
@@ -319,9 +373,9 @@ export function playTrackById(trackId, toggleIfCurrent = true, contextTrackIds =
   const { isAutoSkip = false, restoreTime = null, recordHistory: shouldRecordHistory = true, previousTrackIdOverride = undefined } = options;
   if (!isAutoSkip) { consecutiveSkipCount = 0; failedTrackIdsThisPass.clear(); }
   clearPlaybackError();
-  const track = findTrackById(trackId), resolvedSrc = resolveAudioSrc(track?.fileUrl);
+  const track = findTrackById(trackId), resolvedSrc = resolveAudioSrc(track);
   if (!track || !resolvedSrc) {
-    perfLog('PLAY_SKIP', 'Missing track or fileUrl', { trackId, fileUrl: track?.fileUrl });
+    perfLog('PLAY_SKIP', 'Missing track or fileUrl', { trackId, fileUrl: track?.fileUrl, filePath: track?.filePath });
     if (trackId) state.currentTrackId = trackId;
     if (isAutoSkip) handlePlaybackFailure('Track source is unavailable.', { id: trackId || null }, ++activePlaySeq, null, { autoSkip: true });
     else setPlaybackError('Track source is unavailable.', trackId || null);
@@ -384,7 +438,7 @@ export const clearQueue = () => { state.queue = []; clearPreloadState(); schedul
 export const toggleQueueDrawer = () => { state.queueDrawerOpen = !state.queueDrawerOpen; notify(); };
 export function setQueueDrawerOpen(open) { const next = Boolean(open); if (state.queueDrawerOpen !== next) { state.queueDrawerOpen = next; notify(); } }
 export function togglePlayback() {
-  const track = getCurrentTrack(), resolvedSrc = resolveAudioSrc(track?.fileUrl);
+  const track = getCurrentTrack(), resolvedSrc = resolveAudioSrc(track);
   if (!track || !resolvedSrc) return;
   clearPlaybackError(); audioEl.volume = state.volume;
   const isRestoringUnloaded = currentLoadedSrc !== resolvedSrc, restorePos = isRestoringUnloaded && typeof state.currentTime === 'number' && state.currentTime > 0 ? state.currentTime : null;
@@ -439,7 +493,7 @@ export function prevTrack() {
   else commitSeekSeconds(0);
 }
 export function scrubBySeconds(deltaSec) {
-  const track = getCurrentTrack(), resolvedSrc = resolveAudioSrc(track?.fileUrl); if (!track || !resolvedSrc) return;
+  const track = getCurrentTrack(), resolvedSrc = resolveAudioSrc(track); if (!track || !resolvedSrc) return;
   const duration = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : track.duration || 0, baseTime = currentLoadedSrc === resolvedSrc ? audioEl.currentTime || 0 : state.currentTime || 0;
   commitSeekSeconds(Math.max(0, Math.min(duration || Infinity, baseTime + deltaSec)));
 }

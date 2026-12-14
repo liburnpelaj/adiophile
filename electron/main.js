@@ -449,12 +449,20 @@ ipcMain.handle('update:install', () => {
 app.whenReady().then(() => {
   protocol.handle('adiophile-media', (request) => {
     try {
-      const u = new URL(request.url);
-      const rawParam = u.searchParams.get('path') || decodeURIComponent(u.pathname || '');
-      const normalized = isWin && /^\/[a-zA-Z]:\//.test(rawParam) ? rawParam.slice(1) : rawParam;
-      const resolved = path.resolve(normalized);
-      if (!fs.existsSync(resolved)) return new Response('Not found', { status: 404 });
-      return net.fetch(pathToFileURL(resolved).href);
+      const incoming = new URL(request.url);
+      const paramPath = incoming.searchParams.get('path');
+      let targetFileUrl;
+
+      if (paramPath) {
+        targetFileUrl = pathToFileURL(path.resolve(paramPath)).href;
+      } else {
+        const asFileUrl = new URL(`file://${incoming.pathname}`);
+        targetFileUrl = pathToFileURL(path.resolve(fileURLToPath(asFileUrl))).href;
+      }
+
+      const resolvedPath = fileURLToPath(targetFileUrl);
+      if (!fs.existsSync(resolvedPath)) return new Response('Not found', { status: 404 });
+      return net.fetch(targetFileUrl);
     } catch (err) {
       log.error('adiophile-media protocol error:', err);
       return new Response('Bad request', { status: 400 });

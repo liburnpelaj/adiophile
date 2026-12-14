@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Menu, shell, screen, nativeImage, powerSaveBlocker, protocol, net } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, Menu, shell, screen, nativeImage, powerSaveBlocker, protocol } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,6 +15,22 @@ const USER_AGENT = `Adiophile/${app.getVersion()} (contact@adiophile.local)`;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const pendingOpenedPaths = [];
 let mainWindow = null, isQuitting = false, sleepBlockerId = null, isCheckingUpdate = false, isInstallingUpdate = false;
+
+const MIME_BY_EXT = {
+  '.flac': 'audio/flac',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.webm': 'audio/webm',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'adiophile-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } }
@@ -402,6 +418,92 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
+function getMimeType(filePath) {
+  return MIME_BY_EXT[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+}
+
+function resolveMediaRequestToFileUrl(requestUrl) {
+  const incoming = new URL(requestUrl);
+  const paramPath = incoming.searchParams.get('path');
+  if (paramPath) {
+    const cleanedParam = paramPath.replace(/\\/g, '/').replace(/^\/+([a-zA-Z]:\/)/, '$1');
+    return pathToFileURL(cleanedParam).href;
+  }
+
+  let rawPath = decodeURIComponent(incoming.pathname || '/').replace(/\\/g, '/');
+  if (incoming.hostname && incoming.hostname !== 'local' && incoming.hostname !== '.') {
+    if (/^[a-zA-Z]:$/.test(incoming.hostname)) {
+      rawPath = `${incoming.hostname}/${rawPath.replace(/^\/+/, '')}`;
+    } else if (!rawPath.startsWith(`/${incoming.hostname}/`) && rawPath !== `/${incoming.hostname}`) {
+      rawPath = `/${incoming.hostname}${rawPath.startsWith('/') ? '' : '/'}${rawPath.replace(/^\/+/, '')}`;
+    }
+  }
+
+  rawPath = rawPath.replace(/\/+/g, '/').replace(/^\/+([a-zA-Z]:\/)/, '$1');
+  if (!isWin && !rawPath.startsWith('/')) {
+    rawPath = `/${rawPath}`;
+  }
+
+  return pathToFileURL(rawPath).href;
+}
+
+function serveLocalFileResponse(request, filePath) {
+  const stat = fs.statSync(filePath);
+  const totalSize = stat.size;
+  const mimeType = getMimeType(filePath);
+  const rangeHeader = request.headers.get('range');
+
+  if (rangeHeader) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match) {
+      return new Response('Invalid Range', {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${totalSize}` }
+      });
+    }
+
+    let start = match[1] ? Number.parseInt(match[1], 10) : 0;
+    let end = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+
+    if (!match[1] && match[2]) {
+      const suffixLen = Number.parseInt(match[2], 10);
+      start = Math.max(0, totalSize - suffixLen);
+      end = totalSize - 1;
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+      return new Response('Range Not Satisfiable', {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${totalSize}` }
+      });
+    }
+
+    end = Math.min(end, totalSize - 1);
+    const chunkSize = end - start + 1;
+    const stream = fs.createReadStream(filePath, { start, end });
+
+    return new Response(stream, {
+      status: 206,
+      headers: {
+        'Content-Type': mimeType,
+        'Content-Length': String(chunkSize),
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Accept-Ranges': 'bytes'
+      }
+    });
+  }
+
+  const stream = fs.createReadStream(filePath);
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': mimeType,
+      'Content-Length': String(totalSize),
+      'Accept-Ranges': 'bytes'
+    }
+  });
+}
+
 ipcMain.handle('debug:openConsole', () => openDevToolsConsole(mainWindow));
 ipcMain.handle('debug:openLogFile', (_e, revealInFinder = false) => {
   const filePath = log.transports.file.getFile()?.path;
@@ -449,20 +551,10 @@ ipcMain.handle('update:install', () => {
 app.whenReady().then(() => {
   protocol.handle('adiophile-media', (request) => {
     try {
-      const incoming = new URL(request.url);
-      const paramPath = incoming.searchParams.get('path');
-      let targetFileUrl;
-
-      if (paramPath) {
-        targetFileUrl = pathToFileURL(path.resolve(paramPath)).href;
-      } else {
-        const asFileUrl = new URL(`file://${incoming.pathname}`);
-        targetFileUrl = pathToFileURL(path.resolve(fileURLToPath(asFileUrl))).href;
-      }
-
+      const targetFileUrl = resolveMediaRequestToFileUrl(request.url);
       const resolvedPath = fileURLToPath(targetFileUrl);
       if (!fs.existsSync(resolvedPath)) return new Response('Not found', { status: 404 });
-      return net.fetch(targetFileUrl);
+      return serveLocalFileResponse(request, resolvedPath);
     } catch (err) {
       log.error('adiophile-media protocol error:', err);
       return new Response('Bad request', { status: 400 });

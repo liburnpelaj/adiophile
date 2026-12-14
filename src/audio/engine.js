@@ -15,12 +15,21 @@ let countedPlayForTrackId = null, accumulatedListenedSec = 0, lastListenSampleTi
 
 const allKnownTracks = () => [...state.tracks, ...(state.externalTracks || [])];
 
-function encodePathSegments(pathStr = '') {
-  return pathStr
+function normalizePathSlashes(p = '') {
+  const cleaned = String(p).replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (/^[a-zA-Z]:\//.test(cleaned)) {
+    return `/${cleaned[0].toUpperCase()}${cleaned.slice(1)}`;
+  }
+  return cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+}
+
+function encodeNormalizedPath(p = '') {
+  const clean = normalizePathSlashes(p);
+  return clean
     .split('/')
     .map((seg, idx) => {
-      if (!seg) return '';
-      if (idx === 0 && /^[a-zA-Z]:$/.test(seg)) return seg.toUpperCase();
+      if (idx === 0) return '';
+      if (idx === 1 && /^[a-zA-Z]:$/.test(seg)) return seg.toUpperCase();
       try {
         return encodeURIComponent(decodeURIComponent(seg));
       } catch (_) {
@@ -42,38 +51,35 @@ function resolveMediaSrc(val, isAudio = false) {
       const parsed = new URL(cleaned);
       const paramPath = parsed.searchParams.get('path');
       if (paramPath) {
-        const normParam = paramPath.replace(/\\/g, '/').replace(/^\/+([a-zA-Z]:\/)/, (_m, d) => `${d[0].toUpperCase()}${d.slice(1)}`);
-        return `adiophile-media://local/${encodePathSegments(normParam)}`;
+        return `adiophile-media://local${encodeNormalizedPath(paramPath)}`;
       }
-      const normPathname = parsed.pathname.replace(/^\/+([a-zA-Z]:\/)/, (_m, d) => `${d[0].toUpperCase()}${d.slice(1)}`);
-      return `adiophile-media://${parsed.hostname || 'local'}${normPathname.startsWith('/') ? '' : '/'}${encodePathSegments(normPathname)}`;
+      const hostPrefix = parsed.hostname && parsed.hostname !== 'local' && parsed.hostname !== '.'
+        ? (/^[a-zA-Z]:$/.test(parsed.hostname) ? `/${parsed.hostname}/` : `/${parsed.hostname}/`)
+        : '/';
+      const combined = `${hostPrefix}${(parsed.pathname || '/').replace(/^\/+/, '')}`;
+      return `adiophile-media://local${encodeNormalizedPath(combined)}`;
     } catch (_) {
       return cleaned;
     }
   }
 
   if (/^file:\/\//i.test(raw)) {
-    const fixed = raw.replace(/\\/g, '/').replace(/^(file:\/\/\/?)([a-zA-Z]:)?/i, (_m, _p, drive) => {
-      const cleanDrive = drive ? `${drive[0].toUpperCase()}${drive.slice(1)}/` : '';
-      return `file:///${cleanDrive}`;
-    }).replace(/([^:]\/)\/+/g, '$1');
+    const fixed = raw.replace(/\\/g, '/').replace(/^file:\/+/i, 'file:///');
     try {
       const u = new URL(fixed);
-      const pathname = u.pathname.replace(/^\/([a-zA-Z]:\/)/, '$1');
-      return `file:///${encodePathSegments(pathname)}`;
+      const decodedPath = decodeURIComponent(u.pathname || '/');
+      return `adiophile-media://local${encodeNormalizedPath(decodedPath)}`;
     } catch (_) {
-      return fixed;
+      const stripped = fixed.replace(/^file:\/+/i, '/');
+      return `adiophile-media://local${encodeNormalizedPath(stripped)}`;
     }
   }
 
-  const normalized = raw.replace(/\\/g, '/').replace(/^\/+([a-zA-Z]:\/)/, (_m, d) => `${d[0].toUpperCase()}${d.slice(1)}`);
-  if (/^[a-zA-Z]:\//.test(normalized)) {
-    return `adiophile-media://local/${encodePathSegments(normalized)}`;
+  const normalized = raw.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('/')) {
+    return `adiophile-media://local${encodeNormalizedPath(normalized)}`;
   }
-  if (normalized.startsWith('/')) {
-    return `adiophile-media://local${encodePathSegments(normalized)}`;
-  }
-  return isAudio ? encodePathSegments(normalized) : '';
+  return isAudio ? encodeNormalizedPath(normalized).replace(/^\/+/, '') : '';
 }
 
 const resolveMediaImageSrc = (cover) => resolveMediaSrc(cover, false);

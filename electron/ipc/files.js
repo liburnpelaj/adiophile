@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg', '.aiff', '.alac']);
 const SCAN_CONCURRENCY = 6;
@@ -17,6 +18,11 @@ function getParseFile() {
 const formatSec = (s) => (!Number.isFinite(s) || s <= 0 ? '0:00' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
 const pictureToDataUrl = (p) => (!p?.data?.length ? null : `data:${p.format || 'image/jpeg'};base64,${Buffer.from(p.data).toString('base64')}`);
 const buildTrackId = (filePath) => `file-${crypto.createHash('sha1').update(path.resolve(filePath)).digest('hex').slice(0, 20)}`;
+const toMediaUrl = (filePath) => {
+  const u = new URL('adiophile-media://local/stream');
+  u.searchParams.set('path', path.resolve(filePath));
+  return u.href;
+};
 
 async function inspectAudioFile(filePath, existingStat = null) {
   const resolved = path.resolve(filePath);
@@ -27,7 +33,7 @@ async function inspectAudioFile(filePath, existingStat = null) {
 
   const fileSizeBytes = stat ? stat.size : 0, mtimeMs = stat ? stat.mtimeMs : 0;
   const cached = fileMetaCache.get(resolved);
-  if (cached && cached.mtimeMs === mtimeMs && cached.size === fileSizeBytes && cached.track) return { ...cached.track, id: buildTrackId(resolved) };
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === fileSizeBytes && cached.track) return { ...cached.track, id: buildTrackId(resolved), fileUrl: toMediaUrl(resolved) };
 
   let title = baseName, artist = '', album = '', duration = 0, formatInfo = ext || 'AUDIO', bitrate = null, sampleRate = null, bitsPerSample = null, cover = null;
   try {
@@ -52,7 +58,7 @@ async function inspectAudioFile(filePath, existingStat = null) {
 
   const track = {
     id: buildTrackId(resolved), title, artist, album, filePath: resolved, formatInfo, bitrate, sampleRate, bitsPerSample, fileSizeBytes,
-    duration, durationFormatted: formatSec(duration), fileUrl: `file://${encodeURI(resolved).replace(/#/g, '%23')}`,
+    duration, durationFormatted: formatSec(duration), fileUrl: toMediaUrl(resolved),
     cover, favorite: false, plays: 0, lastPlayed: 0, addedAt: Date.now(), remoteMeta: null
   };
   if (stat) fileMetaCache.set(resolved, { mtimeMs, size: fileSizeBytes, track });
@@ -115,3 +121,5 @@ export async function checkFileExists(filePath) {
   if (!filePath) return true;
   try { await fs.promises.access(filePath, fs.constants.F_OK); return true; } catch (_) { return false; }
 }
+
+export { pathToFileURL };

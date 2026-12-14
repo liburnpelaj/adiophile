@@ -1,7 +1,7 @@
-import { app, BrowserWindow, ipcMain, dialog, Menu, shell, screen, nativeImage, powerSaveBlocker } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, Menu, shell, screen, nativeImage, powerSaveBlocker, protocol, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import pkg from 'electron-updater';
 import log from 'electron-log';
 import { loadState, saveState } from './ipc/storage.js';
@@ -15,6 +15,10 @@ const USER_AGENT = `Adiophile/${app.getVersion()} (contact@adiophile.local)`;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const pendingOpenedPaths = [];
 let mainWindow = null, isQuitting = false, sleepBlockerId = null, isCheckingUpdate = false, isInstallingUpdate = false;
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'adiophile-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } }
+]);
 
 let updateState = { status: 'idle', version: null, currentVersion: app.getVersion(), percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' };
 
@@ -443,6 +447,19 @@ ipcMain.handle('update:install', () => {
 });
 
 app.whenReady().then(() => {
+  protocol.handle('adiophile-media', (request) => {
+    try {
+      const u = new URL(request.url);
+      const rawParam = u.searchParams.get('path') || decodeURIComponent(u.pathname || '');
+      const normalized = isWin && /^\/[a-zA-Z]:\//.test(rawParam) ? rawParam.slice(1) : rawParam;
+      const resolved = path.resolve(normalized);
+      if (!fs.existsSync(resolved)) return new Response('Not found', { status: 404 });
+      return net.fetch(pathToFileURL(resolved).href);
+    } catch (err) {
+      log.error('adiophile-media protocol error:', err);
+      return new Response('Bad request', { status: 400 });
+    }
+  });
   configureMacAboutPanel(); buildAppMenu(); createWindow(); setupAutoUpdater();
   if (isMac && app.dock) {
     app.dock.setMenu(Menu.buildFromTemplate([

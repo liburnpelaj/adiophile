@@ -377,7 +377,7 @@ export function renderSettingsView(container) {
 
   const panel = document.createElement('div'); panel.className = 'params-panel';
   const pageTop = document.createElement('div'); pageTop.className = 'settings-page-header';
-  const pageTitle = document.createElement('h1'); pageTitle.className = 'settings-page-title'; pageTitle.textContent = 'Parameters';
+  const pageTitle = document.createElement('h1'); pageTitle.className = 'settings-page-title'; pageTitle.textContent = 'Settings';
   const pageSub = document.createElement('p'); pageSub.className = 'settings-page-subtitle'; pageSub.textContent = 'Library source, playback transitions, workspace layout, and updates';
   pageTop.append(pageTitle, pageSub); panel.appendChild(pageTop);
 

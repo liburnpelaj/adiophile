@@ -241,7 +241,7 @@ function buildFullShell(root) {
   const tabs = [
     { id: 'home', label: 'Tracks', icon: 'home' }, { id: 'albums', label: 'Albums', icon: 'albums' },
     { id: 'artists', label: 'Artists', icon: 'artists' }, { id: 'playlists', label: 'Playlists', icon: 'playlists' },
-    { id: 'all-tracks', label: 'All Tracks', icon: 'tracks' }, { id: 'settings', label: 'Parameters', icon: 'settings', dividerBefore: true }
+    { id: 'all-tracks', label: 'All Tracks', icon: 'tracks' }, { id: 'settings', label: 'Settings', icon: 'settings', dividerBefore: true }
   ].filter((t) => state.visibleTabs[t.id] !== false || t.id === 'settings');
   const railButtons = [];
   tabs.forEach((tab, idx) => {

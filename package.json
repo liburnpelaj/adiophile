@@ -1,6 +1,6 @@
 {
   "name": "adiophile",
-  "version": "1.1.2",
+  "version": "1.1.4",
   "type": "module",
   "description": "Adiophile — Electron music player",
   "homepage": "https://github.com/liburnpelaj/adiophile",
@@ -97,6 +97,9 @@
     "mac": {
       "category": "public.app-category.music",
       "icon": "assets/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
       "target": [
         {
           "target": "dmg",
@@ -105,9 +108,7 @@
             "x64"
           ]
         }
-      ],
-      "hardenedRuntime": true,
-      "gatekeeperAssess": false
+      ]
     },
     "win": {
       "icon": "assets/icon.ico",

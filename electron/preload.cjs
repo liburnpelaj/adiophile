@@ -1,10 +1,21 @@
 const { contextBridge, ipcRenderer, webUtils, nativeImage } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const appIconDataUrl = (() => {
   try {
-    const iconUrl = new URL('../assets/icon.icns', `file://${__dirname.replace(/\/?$/, '/')}`);
-    const img = nativeImage.createFromPath(iconUrl.pathname);
-    return img && !img.isEmpty() ? img.resize({ width: 128, height: 128 }).toDataURL() : '';
+    const candidates = process.platform === 'win32'
+      ? ['icon.ico', 'icon.png', 'icon.icns']
+      : process.platform === 'darwin'
+        ? ['icon.icns', 'icon.png', 'icon.ico']
+        : ['icon.png', 'icon.ico', 'icon.icns'];
+    for (const name of candidates) {
+      const iconPath = path.join(__dirname, '..', 'assets', name);
+      if (!fs.existsSync(iconPath)) continue;
+      const img = nativeImage.createFromPath(iconPath);
+      if (img && !img.isEmpty()) return img.resize({ width: 128, height: 128 }).toDataURL();
+    }
+    return '';
   } catch (_) { return ''; }
 })();
 

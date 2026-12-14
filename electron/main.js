@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, Menu, shell, screen, nativeImage, powerSaveBlocker, protocol } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pkg from 'electron-updater';
 import log from 'electron-log';
@@ -14,7 +15,7 @@ const isMac = process.platform === 'darwin', isWin = process.platform === 'win32
 const USER_AGENT = `Adiophile/${app.getVersion()} (contact@adiophile.local)`;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const pendingOpenedPaths = [];
-let mainWindow = null, isQuitting = false, sleepBlockerId = null, isCheckingUpdate = false, isInstallingUpdate = false;
+let mainWindow = null, isQuitting = false, sleepBlockerId = null, isCheckingUpdate = false, isInstallingUpdate = false, updaterInitialized = false;
 
 const MIME_BY_EXT = {
   '.flac': 'audio/flac',
@@ -66,26 +67,31 @@ function setupAutoUpdater() {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
-  autoUpdater.on('checking-for-update', () => broadcastUpdateState({ status: 'checking', message: '' }));
-  autoUpdater.on('update-available', (info) => broadcastUpdateState({ status: 'available', version: info?.version || null, percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' }));
-  autoUpdater.on('update-not-available', (info) => broadcastUpdateState({ status: 'up-to-date', version: info?.version || app.getVersion(), percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' }));
-  autoUpdater.on('download-progress', (progress) => broadcastUpdateState({
-    status: 'downloading',
-    percent: Math.max(0, Math.min(100, Math.round(progress?.percent || 0))),
-    bytesPerSecond: Number(progress?.bytesPerSecond) || 0,
-    transferred: Number(progress?.transferred) || 0,
-    total: Number(progress?.total) || 0,
-    message: ''
-  }));
-  autoUpdater.on('update-downloaded', (info) => {
-    isInstallingUpdate = false;
-    broadcastUpdateState({ status: 'downloaded', version: info?.version || null, percent: 100, message: '' });
-  });
-  autoUpdater.on('error', (err) => {
-    isInstallingUpdate = false;
-    log.error('autoUpdater error:', err);
-    broadcastUpdateState({ status: 'error', message: err?.message || 'Unable to check for updates.' });
-  });
+  if (!updaterInitialized) {
+    updaterInitialized = true;
+    autoUpdater.removeAllListeners();
+
+    autoUpdater.on('checking-for-update', () => broadcastUpdateState({ status: 'checking', message: '' }));
+    autoUpdater.on('update-available', (info) => broadcastUpdateState({ status: 'available', version: info?.version || null, percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' }));
+    autoUpdater.on('update-not-available', (info) => broadcastUpdateState({ status: 'up-to-date', version: info?.version || app.getVersion(), percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' }));
+    autoUpdater.on('download-progress', (progress) => broadcastUpdateState({
+      status: 'downloading',
+      percent: Math.max(0, Math.min(100, Math.round(progress?.percent || 0))),
+      bytesPerSecond: Number(progress?.bytesPerSecond) || 0,
+      transferred: Number(progress?.transferred) || 0,
+      total: Number(progress?.total) || 0,
+      message: ''
+    }));
+    autoUpdater.on('update-downloaded', (info) => {
+      isInstallingUpdate = false;
+      broadcastUpdateState({ status: 'downloaded', version: info?.version || null, percent: 100, message: '' });
+    });
+    autoUpdater.on('error', (err) => {
+      isInstallingUpdate = false;
+      log.error('autoUpdater error:', err);
+      broadcastUpdateState({ status: 'error', message: err?.message || 'Unable to check for updates.' });
+    });
+  }
 
   if (app.isPackaged) triggerUpdateCheck().catch(() => {});
   else broadcastUpdateState({ status: 'dev-mode' });
@@ -447,6 +453,13 @@ function resolveMediaRequestToFileUrl(requestUrl) {
   return pathToFileURL(rawPath).href;
 }
 
+function toWebStream(nodeStream) {
+  nodeStream.on('error', (err) => {
+    log.error('adiophile-media stream error:', err);
+  });
+  return Readable.toWeb(nodeStream);
+}
+
 function serveLocalFileResponse(request, filePath) {
   const stat = fs.statSync(filePath);
   const totalSize = stat.size;
@@ -480,9 +493,9 @@ function serveLocalFileResponse(request, filePath) {
 
     end = Math.min(end, totalSize - 1);
     const chunkSize = end - start + 1;
-    const stream = fs.createReadStream(filePath, { start, end });
+    const nodeStream = fs.createReadStream(filePath, { start, end });
 
-    return new Response(stream, {
+    return new Response(toWebStream(nodeStream), {
       status: 206,
       headers: {
         'Content-Type': mimeType,
@@ -493,8 +506,8 @@ function serveLocalFileResponse(request, filePath) {
     });
   }
 
-  const stream = fs.createReadStream(filePath);
-  return new Response(stream, {
+  const nodeStream = fs.createReadStream(filePath);
+  return new Response(toWebStream(nodeStream), {
     status: 200,
     headers: {
       'Content-Type': mimeType,

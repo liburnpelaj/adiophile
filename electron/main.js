@@ -10,9 +10,10 @@ import { pickAudioFiles, pickMusicFolder, scanFolderPath, parseDroppedPaths, che
 const { autoUpdater } = pkg;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const isMac = process.platform === 'darwin', isWin = process.platform === 'win32';
 const USER_AGENT = `Adiophile/${app.getVersion()} (contact@adiophile.local)`;
-const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const pendingFinderPaths = [];
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const pendingOpenedPaths = [];
 let mainWindow = null, isQuitting = false, sleepBlockerId = null;
 
 let updateState = { status: 'idle', version: null, currentVersion: app.getVersion(), percent: 0, message: '' };
@@ -40,7 +41,15 @@ function setupAutoUpdater() {
   } else broadcastUpdateState({ status: 'dev-mode' });
 }
 
-const getAppIconPath = () => path.join(__dirname, '..', 'assets', 'icon.icns');
+const getAppIconPath = () => {
+  const candidates = isWin ? ['icon.ico', 'icon.png', 'icon.icns'] : isMac ? ['icon.icns', 'icon.png', 'icon.ico'] : ['icon.png', 'icon.ico', 'icon.icns'];
+  for (const name of candidates) {
+    const p = path.join(__dirname, '..', 'assets', name);
+    if (fs.existsSync(p)) return p;
+  }
+  return path.join(__dirname, '..', 'assets', isWin ? 'icon.ico' : 'icon.icns');
+};
+
 function getAppIconNativeImage() {
   try { const img = nativeImage.createFromPath(getAppIconPath()); return img && !img.isEmpty() ? img : null; } catch (_) { return null; }
 }
@@ -300,46 +309,47 @@ async function fetchAlbumInfo(albumName = '', artistName = '') {
 }
 
 const sendMenuAction = (action) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('menu:action', action); };
-function flushPendingFinderPaths() {
-  if (!pendingFinderPaths.length || !mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send('files:openedFromFinder', pendingFinderPaths.splice(0, pendingFinderPaths.length));
+function flushPendingOpenedPaths() {
+  if (!pendingOpenedPaths.length || !mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('files:openedFromFinder', pendingOpenedPaths.splice(0, pendingOpenedPaths.length));
 }
 
-function buildMacMenu() {
-  if (process.platform !== 'darwin') return;
+function buildAppMenu() {
   const toggleFs = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreen(!mainWindow.isFullScreen()); };
   const toggleDev = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.toggleDevTools(); };
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Playback Settings...', accelerator: 'CmdOrCtrl+,', click: () => sendMenuAction('open-settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
-    { label: 'File', submenu: [{ label: 'Select Music File...', accelerator: 'CmdOrCtrl+O', click: () => sendMenuAction('add-files') }, { label: 'Select Music Folder...', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendMenuAction('pick-folder') }, { label: 'Rescan Music Folder', accelerator: 'CmdOrCtrl+R', click: () => sendMenuAction('rescan-folder') }] },
-    { label: 'View', submenu: [{ label: 'Toggle Full Screen', accelerator: 'Control+Command+F', click: toggleFs }, { label: 'Open Console Log', accelerator: 'CmdOrCtrl+Shift+J', click: () => openDevToolsConsole(mainWindow) }, { label: 'Toggle Developer Tools', accelerator: 'CmdOrCtrl+Alt+I', click: toggleDev }] },
+  const template = [
+    ...(isMac ? [{ label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Playback Settings...', accelerator: 'CmdOrCtrl+,', click: () => sendMenuAction('open-settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),
+    { label: 'File', submenu: [{ label: 'Select Music File...', accelerator: 'CmdOrCtrl+O', click: () => sendMenuAction('add-files') }, { label: 'Select Music Folder...', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendMenuAction('pick-folder') }, { label: 'Rescan Music Folder', accelerator: 'CmdOrCtrl+R', click: () => sendMenuAction('rescan-folder') }, ...(!isMac ? [{ type: 'separator' }, { label: 'Playback Settings...', accelerator: 'Ctrl+,', click: () => sendMenuAction('open-settings') }, { type: 'separator' }, { role: 'quit' }] : [])] },
+    { label: 'View', submenu: [{ label: 'Toggle Full Screen', accelerator: isMac ? 'Control+Command+F' : 'F11', click: toggleFs }, { label: 'Open Console Log', accelerator: 'CmdOrCtrl+Shift+J', click: () => openDevToolsConsole(mainWindow) }, { label: 'Toggle Developer Tools', accelerator: 'CmdOrCtrl+Alt+I', click: toggleDev }] },
     { label: 'Controls', submenu: [{ label: 'Play / Pause', accelerator: 'Space', click: () => sendMenuAction('toggle-play') }, { label: 'Next Track', accelerator: 'CmdOrCtrl+Right', click: () => sendMenuAction('next-track') }, { label: 'Previous Track', accelerator: 'CmdOrCtrl+Left', click: () => sendMenuAction('prev-track') }, { label: 'Toggle Up-Next Queue', accelerator: 'CmdOrCtrl+Shift+Q', click: () => sendMenuAction('toggle-queue') }, { type: 'separator' }, { label: 'Toggle Wave View', accelerator: 'CmdOrCtrl+W', click: () => sendMenuAction('toggle-wave') }] },
-    { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] }
-  ]));
+    { label: 'Window', submenu: [{ role: 'minimize' }, ...(isMac ? [{ role: 'zoom' }, { type: 'separator' }, { role: 'front' }] : [{ role: 'close' }])] }
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function configureMacAboutPanel() {
-  if (process.platform === 'darwin' && typeof app.setAboutPanelOptions === 'function') {
+  if (isMac && typeof app.setAboutPanelOptions === 'function') {
     app.setAboutPanelOptions({ applicationName: app.name || 'Adiophile', applicationVersion: app.getVersion(), copyright: `Copyright © ${new Date().getFullYear()} Adiophile` });
   }
 }
 
-if (process.platform === 'darwin') {
+if (isMac) {
   app.on('open-file', (event, filePath) => {
     event.preventDefault();
     if (!filePath) return;
-    pendingFinderPaths.push(filePath);
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) flushPendingFinderPaths();
+    pendingOpenedPaths.push(filePath);
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) flushPendingOpenedPaths();
   });
 }
 
 function createWindow() {
   const saved = loadSavedWindowState(), appIcon = getAppIconNativeImage();
-  if (process.platform === 'darwin' && app.dock && appIcon) app.dock.setIcon(appIcon);
+  if (isMac && app.dock && appIcon) app.dock.setIcon(appIcon);
 
   mainWindow = new BrowserWindow({
     width: saved.width, height: saved.height, x: saved.x, y: saved.y, minWidth: 960, minHeight: 640, show: false, resizable: true, fullscreenable: true,
-    titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 }, backgroundColor: '#2c1246', icon: appIcon || getAppIconPath(),
+    ...(isMac ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 } } : {}),
+    backgroundColor: '#2c1246', icon: appIcon || getAppIconPath(),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, webSecurity: true }
   });
 
@@ -348,7 +358,7 @@ function createWindow() {
     mainWindow.show();
     if (saved.isFullScreen) mainWindow.setFullScreen(true);
   });
-  mainWindow.webContents.once('did-finish-load', () => { flushPendingFinderPaths(); broadcastUpdateState(updateState); });
+  mainWindow.webContents.once('did-finish-load', () => { flushPendingOpenedPaths(); broadcastUpdateState(updateState); });
 
   let boundsSaveTimer = null;
   const scheduleSaveBounds = () => { clearTimeout(boundsSaveTimer); boundsSaveTimer = setTimeout(() => { boundsSaveTimer = null; saveWindowState(mainWindow); }, 250); };
@@ -395,8 +405,8 @@ ipcMain.handle('update:install', () => {
 });
 
 app.whenReady().then(() => {
-  configureMacAboutPanel(); buildMacMenu(); createWindow(); setupAutoUpdater();
-  if (process.platform === 'darwin' && app.dock) {
+  configureMacAboutPanel(); buildAppMenu(); createWindow(); setupAutoUpdater();
+  if (isMac && app.dock) {
     app.dock.setMenu(Menu.buildFromTemplate([
       { label: 'Play / Pause', click: () => sendMenuAction('toggle-play') },
       { label: 'Next Track', click: () => sendMenuAction('next-track') },
@@ -411,4 +421,4 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => { isQuitting = true; setSleepBlocker(false); if (mainWindow && !mainWindow.isDestroyed()) saveWindowState(mainWindow); });
-app.on('window-all-closed', () => { if (process.platform !== 'darwin' || isQuitting) app.quit(); });
+app.on('window-all-closed', () => { if (!isMac || isQuitting) app.quit(); });

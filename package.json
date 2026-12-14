@@ -34,31 +34,103 @@
   "build": {
     "appId": "com.adiophile.desktop",
     "productName": "Adiophile",
-    "directories": { "output": "dist/${os}" },
+    "directories": {
+      "output": "dist/${os}",
+      "buildResources": "assets"
+    },
     "asar": true,
-    "files": ["**/*", "!dist", "!release", "!*.map"],
-    "publish": [{ "provider": "github", "owner": "liburnpelaj", "repo": "adiophile" }],
+    "files": [
+      "**/*",
+      "!dist",
+      "!release",
+      "!*.map"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "liburnpelaj",
+        "repo": "adiophile"
+      }
+    ],
     "fileAssociations": [
-      { "ext": "mp3", "name": "MP3 Audio", "role": "Viewer" },
-      { "ext": "flac", "name": "FLAC Audio", "role": "Viewer" },
-      { "ext": "wav", "name": "WAV Audio", "role": "Viewer" },
-      { "ext": "m4a", "name": "M4A Audio", "role": "Viewer" },
-      { "ext": "aac", "name": "AAC Audio", "role": "Viewer" },
-      { "ext": "ogg", "name": "OGG Audio", "role": "Viewer" },
-      { "ext": "opus", "name": "Opus Audio", "role": "Viewer" },
-      { "ext": "aiff", "name": "AIFF Audio", "role": "Viewer" }
+      {
+        "ext": "mp3",
+        "name": "MP3 Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "flac",
+        "name": "FLAC Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "wav",
+        "name": "WAV Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "m4a",
+        "name": "M4A Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "aac",
+        "name": "AAC Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "ogg",
+        "name": "OGG Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "opus",
+        "name": "Opus Audio",
+        "role": "Viewer"
+      },
+      {
+        "ext": "aiff",
+        "name": "AIFF Audio",
+        "role": "Viewer"
+      }
     ],
     "mac": {
       "category": "public.app-category.music",
       "icon": "assets/icon.icns",
-      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
       "hardenedRuntime": true,
       "gatekeeperAssess": false
     },
-    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false },
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "icon": "assets/icon.png",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "category": "Audio;Music;Player",
       "maintainer": "Adiophile <dev@example.com>",
       "syncDesktopName": true
@@ -66,9 +138,18 @@
     "dmg": {
       "title": "Adiophile Installer",
       "contents": [
-        { "x": 130, "y": 180, "type": "file" },
-        { "x": 410, "y": 180, "type": "link", "path": "/Applications" }
+        {
+          "x": 130,
+          "y": 180,
+          "type": "file"
+        },
+        {
+          "x": 410,
+          "y": 180,
+          "type": "link",
+          "path": "/Applications"
+        }
       ]
     }
   }
-}
+}s

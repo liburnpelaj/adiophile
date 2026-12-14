@@ -17,8 +17,15 @@ const allKnownTracks = () => [...state.tracks, ...(state.externalTracks || [])];
 function resolveMediaSrc(val, isAudio = false) {
   if (typeof val !== 'string' || !val.trim()) return '';
   const trimmed = val.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  return trimmed.startsWith('/') ? encodeURI(`file://${trimmed}`) : isAudio ? trimmed : '';
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  if (/^file:\/\//i.test(trimmed)) {
+    const fixed = trimmed.replace(/\\/g, '/');
+    if (/^file:\/\/[a-zA-Z]:\//.test(fixed)) return encodeURI(decodeURI(fixed.replace(/^file:\/\//i, 'file:///')));
+    return encodeURI(decodeURI(fixed));
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return encodeURI(`file:///${trimmed.replace(/\\/g, '/').replace(/^\/+/, '')}`);
+  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
+  return isAudio ? encodeURI(trimmed.replace(/\\/g, '/')) : '';
 }
 const resolveMediaImageSrc = (cover) => resolveMediaSrc(cover, false);
 const resolveAudioSrc = (fileUrl) => resolveMediaSrc(fileUrl, true);

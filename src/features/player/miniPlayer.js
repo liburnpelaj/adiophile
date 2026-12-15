@@ -1,4 +1,4 @@
-import { state, notify, getCurrentTrack, persistAdiophileState } from '../../state/store.js';
+import { state, notify, getCurrentTrack, formatClock } from '../../state/store.js';
 import {
   audioEl,
   togglePlayback,
@@ -7,19 +7,17 @@ import {
   setShuffleEnabled,
   setScrubbingState,
   commitSeekSeconds,
-  syncProgressWidgets
+  syncProgressWidgets,
+  cycleRepeatMode,
+  getRepeatMode,
+  resolveMediaImageSrc
 } from '../../audio/engine.js';
-import { createIcon } from '../../ui/icons.js';
+import { createIcon, makeActivatable } from '../../ui/icons.js';
 import { createVolumeControl } from './volumeControl.js';
 import { createQueueToggleButton, renderSharedQueueDrawer } from '../player/queueDrawer.js';
 
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
-  return '';
-}
+const resolveCoverSrc = resolveMediaImageSrc;
+let dockAc = null; // aborts the previous dock's audio listeners when the dock is rebuilt
 
 function setDockPlayIcon(btn, playing) {
   btn.replaceChildren(
@@ -37,14 +35,10 @@ function setDockPlayIcon(btn, playing) {
   btn.title = playing ? 'Pause' : 'Play';
 }
 
-function setDockRepeatIcon(btn, active) {
-  btn.replaceChildren(
-    createIcon(active ? 'repeatOne' : 'repeat', {
-      size: 16,
-      strokeWidth: active ? 2.1 : 1.8
-    })
-  );
-  btn.title = active ? 'Repeat Track: On' : 'Repeat Track: Off';
+function setDockRepeatIcon(btn, mode) {
+  btn.replaceChildren(createIcon(mode === 'one' ? 'repeatOne' : 'repeat', { size: 16, strokeWidth: mode !== 'off' ? 2.1 : 1.8 }));
+  const label = mode === 'one' ? 'Repeat: One Track' : mode === 'all' ? 'Repeat: All Tracks' : 'Repeat: Off';
+  btn.title = label; btn.setAttribute('aria-label', label); btn.setAttribute('aria-pressed', String(mode !== 'off'));
 }
 
 function openWavePlayerInstant(hasTrack) {
@@ -71,6 +65,9 @@ function applySliderProgress(slider, container, value, maxDuration) {
 }
 
 export function renderMiniPlayer() {
+  if (dockAc) dockAc.abort();
+  dockAc = new AbortController();
+  const { signal } = dockAc;
   const track = getCurrentTrack() || {
     id: null,
     title: 'No song selected',
@@ -101,6 +98,7 @@ export function renderMiniPlayer() {
   trackBox.className = 'dock-track';
   trackBox.title = hasTrack ? 'Open Wave Player' : 'No active track';
   trackBox.addEventListener('click', () => openWavePlayerInstant(hasTrack));
+  if (hasTrack) makeActivatable(trackBox, 'Open Wave Player');
 
   if (safeCover) {
     const img = document.createElement('img');
@@ -136,7 +134,7 @@ export function renderMiniPlayer() {
 
   const artistEl = document.createElement('div');
   artistEl.className = 'dock-artist';
-  artistEl.textContent = track.artist;
+  artistEl.textContent = `${track.artist || 'Unknown Artist'}${track.album ? ` · ${track.album}` : ''}`;
   artistEl.addEventListener('click', (e) => {
     e.stopPropagation();
     openWavePlayerInstant(hasTrack);
@@ -188,14 +186,14 @@ export function renderMiniPlayer() {
   nextBtn.addEventListener('click', () => nextTrack());
 
   const repeatBtn = document.createElement('button');
-  repeatBtn.className = `icon-action ${state.repeat ? 'active' : ''}`;
-  setDockRepeatIcon(repeatBtn, Boolean(state.repeat));
+  const repeatMode = getRepeatMode();
+  repeatBtn.className = `icon-action ${repeatMode !== 'off' ? 'active' : ''}`;
+  setDockRepeatIcon(repeatBtn, repeatMode);
   repeatBtn.disabled = !hasTrack;
   repeatBtn.addEventListener('click', () => {
-    state.repeat = !state.repeat;
-    repeatBtn.classList.toggle('active', state.repeat);
-    setDockRepeatIcon(repeatBtn, Boolean(state.repeat));
-    persistAdiophileState();
+    const nextMode = cycleRepeatMode({ syncUi: false });
+    repeatBtn.classList.toggle('active', nextMode !== 'off');
+    setDockRepeatIcon(repeatBtn, nextMode);
   });
 
   transport.appendChild(shuffleBtn);
@@ -228,6 +226,7 @@ export function renderMiniPlayer() {
   scrub.min = '0';
   scrub.max = String(duration || 1);
   scrub.step = 'any';
+  scrub.setAttribute('aria-label', 'Seek position');
   scrub.disabled = !hasTrack || !Number.isFinite(duration) || duration <= 0;
 
   let isScrubbingLocal = false;
@@ -267,10 +266,10 @@ export function renderMiniPlayer() {
   syncSmoothLoopState();
 
   const onPlayStateChange = () => syncSmoothLoopState();
-  audioEl.addEventListener('play', onPlayStateChange);
-  audioEl.addEventListener('playing', onPlayStateChange);
-  audioEl.addEventListener('pause', onPlayStateChange);
-  audioEl.addEventListener('ended', onPlayStateChange);
+  audioEl.addEventListener('play', onPlayStateChange, { signal });
+  audioEl.addEventListener('playing', onPlayStateChange, { signal });
+  audioEl.addEventListener('pause', onPlayStateChange, { signal });
+  audioEl.addEventListener('ended', onPlayStateChange, { signal });
 
   const finishSeek = (rawVal) => {
     if (!hasTrack || !isScrubbingLocal) return;
@@ -320,7 +319,9 @@ export function renderMiniPlayer() {
     finishSeek(e.currentTarget.value);
   });
 
-  scrubRow.appendChild(scrub);
+  const elapsedEl = document.createElement('span'); elapsedEl.id = 'dock-elapsed'; elapsedEl.className = 'dock-time is-elapsed'; elapsedEl.textContent = formatClock(hasTrack ? current : 0);
+  const totalEl = document.createElement('span'); totalEl.id = 'dock-total'; totalEl.className = 'dock-time is-total'; totalEl.textContent = formatClock(hasTrack ? duration : 0);
+  scrubRow.append(elapsedEl, scrub, totalEl);
   dock.appendChild(top);
   dock.appendChild(scrubRow);
 

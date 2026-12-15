@@ -74,3 +74,29 @@
   .spotify-lyric-line,.spotify-lyric-line.is-active,.wave-screen,.wave-enter{transition:none!important;animation:none!important}
   .spotify-lyric-line.is-active{transform:none}
 }
+
+/* Shared "Up Next" queue drawer (queueDrawer.js) — used by the dock and the Wave player */
+.shared-queue-drawer{width:320px;max-width:calc(100vw - 32px);max-height:min(460px,calc(100vh - 160px));display:flex;flex-direction:column;gap:12px;padding:16px;background:rgba(18,16,25,.96);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.1);border-radius:20px;box-shadow:0 24px 60px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.06);z-index:125}
+.shared-queue-dock{position:absolute;right:28px;bottom:calc(100% + 10px)}
+.shared-queue-wave{position:absolute;top:84px;right:44px;bottom:148px;max-height:none}
+.queue-drawer-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.queue-drawer-title{font-size:15px;font-weight:700;letter-spacing:-.015em;color:var(--text-main)}
+.queue-drawer-actions{display:flex;gap:6px}
+.queue-drawer-list{display:flex;flex-direction:column;gap:6px;overflow-y:auto;min-height:0;flex:1}
+.queue-drawer-list::-webkit-scrollbar{width:5px}.queue-drawer-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:999px}
+.queue-section-label{font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--text-dim);padding:6px 4px 2px}
+.queue-drawer-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;background:rgba(29,27,36,.88);border:1px solid rgba(255,255,255,.07)}
+.queue-drawer-item:hover{background:rgba(42,35,54,.92);border-color:rgba(196,155,255,.22)}
+.queue-drawer-item.is-context{opacity:.78}
+.queue-item-index{flex:0 0 18px;font-size:11px;font-weight:600;color:var(--text-dim);font-variant-numeric:tabular-nums;text-align:right}
+.queue-item-main{flex:1;min-width:0;cursor:pointer}
+.queue-drawer-item .queue-item-title{font-size:12.5px;font-weight:700;color:var(--text-main);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.queue-drawer-item .queue-item-artist{font-size:11.5px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.queue-item-duration{flex:0 0 auto;font-size:11px;color:var(--text-dim);font-variant-numeric:tabular-nums}
+.queue-item-move,.queue-item-remove{flex:0 0 22px;width:22px;height:22px;border-radius:8px;border:1px solid rgba(255,255,255,.06);background:rgba(255,255,255,.07);color:var(--text-time);font-size:12px;font-weight:700;line-height:1;cursor:pointer}
+.queue-item-move:hover:not(:disabled),.queue-item-remove:hover{background:rgba(196,155,255,.22);color:var(--text-main)}
+.queue-item-move:disabled{color:rgba(255,255,255,.3);cursor:default}
+.queue-drawer-empty{font-size:12px;color:var(--text-dim);line-height:1.7;padding:14px 4px}
+.queue-toggle-btn{position:relative}
+.queue-count-badge{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--wave-accent,#c084fc);color:#120a1f;font-size:10px;font-weight:700;line-height:16px;text-align:center}
+@media (max-width:960px){.shared-queue-wave{top:72px;right:20px;left:20px;bottom:136px;width:auto;max-width:none}.shared-queue-dock{right:14px}}

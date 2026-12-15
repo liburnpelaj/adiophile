@@ -1,6 +1,7 @@
 import { state, notify, getCurrentTrack, formatClock, formatBytes, formatCompactCount } from '../../state/store.js';
-import { audioEl, togglePlayback, nextTrack, prevTrack, setShuffleEnabled, getRepeatMode, cycleRepeatMode, getUpcomingPlan, toggleTrackFavorite, setScrubbingState, commitSeekSeconds, syncProgressWidgets } from '../../audio/engine.js';
+import { audioEl, togglePlayback, nextTrack, prevTrack, setShuffleEnabled, getRepeatMode, cycleRepeatMode, getUpcomingPlan, toggleTrackFavorite, setScrubbingState, commitSeekSeconds, syncProgressWidgets, resolveMediaImageSrc } from '../../audio/engine.js';
 import { createIcon } from '../../ui/icons.js';
+import { resolveAlbumKey } from '../albums/albumsView.js';
 import { createVolumeControl } from './volumeControl.js';
 import { createQueueToggleButton, renderSharedQueueDrawer } from '../player/queueDrawer.js';
 
@@ -10,15 +11,9 @@ const wavePaletteInFlight = new Map();
 const DEFAULT_WAVE_PALETTE = Object.freeze({ accent: '#c084fc', accent2: '#7c3aed', surface: 'rgba(124, 58, 237, 0.16)', surfaceStrong: 'rgba(124, 58, 237, 0.28)', border: 'rgba(196, 155, 255, 0.30)', glow: 'rgba(168, 85, 247, 0.32)' });
 const GRAYSCALE_WAVE_PALETTE = Object.freeze({ accent: '#d4d4d8', accent2: '#a1a1aa', surface: 'rgba(113, 113, 122, 0.20)', surfaceStrong: 'rgba(113, 113, 122, 0.32)', border: 'rgba(212, 212, 216, 0.30)', glow: 'rgba(161, 161, 170, 0.24)' });
 
-let lastTrackId = null;
+let lastTrackId = null, waveAc = null; // waveAc aborts the previous screen's audio listeners on every rebuild
 
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
-  return '';
-}
+const resolveCoverSrc = resolveMediaImageSrc;
 
 function rgbToHsl(r, g, b) {
   const rn = r / 255, gn = g / 255, bn = b / 255;
@@ -226,7 +221,8 @@ export function renderWavePlayer() {
   const remaining = Math.max(0, duration - current);
   const pct = duration > 0 ? Math.max(0, Math.min(100, (current / duration) * 100)) : 0;
   const parsedLyrics = showLyrics ? parseSpotifyStyleLyrics(remote) : { mode: 'empty', lines: [] };
-  const lyricsAc = new AbortController();
+  if (waveAc) waveAc.abort();
+  const lyricsAc = (waveAc = new AbortController());
 
   const screen = document.createElement('div');
   screen.className = `wave-screen no-drag ${isPlayingNow ? 'is-playing' : 'is-paused'} ${showLyrics ? 'has-lyrics-expanded' : 'lyrics-collapsed'}`;
@@ -284,7 +280,7 @@ export function renderWavePlayer() {
   if (hasTrack && track.album && track.album.trim()) {
     const albumBtn = document.createElement('button');
     albumBtn.className = 'small-pill-btn'; albumBtn.textContent = 'Album'; albumBtn.title = `Open "${track.album.trim()}" in Albums`;
-    albumBtn.addEventListener('click', () => { state.route = 'albums'; state.selectedAlbumKey = track.album.trim(); state.albumSortByPopular = false; state.waveMode = false; state.queueDrawerOpen = false; notify(); });
+    albumBtn.addEventListener('click', () => { state.route = 'albums'; state.selectedAlbumKey = resolveAlbumKey(track); state.albumSortByPopular = false; state.waveMode = false; state.queueDrawerOpen = false; notify(); });
     topActions.appendChild(albumBtn);
   }
 

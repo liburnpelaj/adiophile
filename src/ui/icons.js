@@ -251,6 +251,16 @@ const ALIASES = {
   repeatAll: 'repeat'
 };
 
+const warnedIcons = new Set();
+
+// Makes a clickable non-button element reachable and activatable from the keyboard.
+export function makeActivatable(el, label = '') {
+  if (!el) return el;
+  el.setAttribute('role', 'button'); if (!el.hasAttribute('tabindex')) el.tabIndex = 0; if (label) el.setAttribute('aria-label', label);
+  el.addEventListener('keydown', (e) => { if (e.target !== el) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); el.click(); } });
+  return el;
+}
+
 export function createIcon(
   name,
   {
@@ -265,6 +275,7 @@ export function createIcon(
 ) {
   const resolvedName = active && activeName ? activeName : name;
   const key = ALIASES[resolvedName] || resolvedName;
+  if (!ICON_PATHS[key] && !warnedIcons.has(key)) { warnedIcons.add(key); console.warn(`[Adiophile] Unknown icon "${key}"`); }
   const nodes = ICON_PATHS[key] || ICON_PATHS.tracks;
 
   const svg = document.createElementNS(SVG_NS, 'svg');

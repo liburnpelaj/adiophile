@@ -1,0 +1,129 @@
+/* design-system.css — loaded LAST. Tokens + unification layer on top of the four legacy stylesheets. */
+@font-face{font-family:"Inter Adiophile";font-style:normal;font-weight:100 900;font-display:swap;src:url("../fonts/inter-latin-wght-normal.woff2") format("woff2-variations");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Inter Adiophile";font-style:normal;font-weight:100 900;font-display:swap;src:url("../fonts/inter-latin-ext-wght-normal.woff2") format("woff2-variations");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Inter Adiophile";font-style:normal;font-weight:100 900;font-display:swap;src:url("../fonts/inter-cyrillic-wght-normal.woff2") format("woff2-variations");unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+
+:root{
+  /* type */
+  --font-primary:"Inter Adiophile",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --fs-caption:11.5px;--fs-small:12.5px;--fs-body:14px;--fs-title:16px;--fs-heading:22px;--fs-display:30px;
+  /* spacing (4pt) */
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:24px;--sp-6:32px;
+  /* radii */
+  --r-sm:10px;--r-md:14px;--r-lg:20px;--r-pill:999px;
+  /* surfaces: translucent white over the purple field so every card shares one material */
+  --surface-1:rgba(255,255,255,.04);--surface-2:rgba(255,255,255,.07);--surface-3:rgba(255,255,255,.11);
+  --line-1:rgba(255,255,255,.08);--line-2:rgba(255,255,255,.14);--line-accent:rgba(196,155,255,.38);
+  --accent:#c084fc;--accent-strong:#a855f7;--accent-soft:rgba(192,132,252,.18);
+  --text-faint:rgba(239,238,224,.5);
+  /* elevation */
+  --elev-1:0 2px 8px rgba(8,2,18,.28);--elev-2:0 10px 28px rgba(8,2,18,.4);--elev-3:0 24px 60px rgba(4,1,12,.65);
+  /* motion */
+  --ease:cubic-bezier(.22,1,.36,1);--dur-fast:.12s;--dur:.2s;
+}
+body{font-family:var(--font-primary);font-feature-settings:"cv11","ss03";-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button,input,select,textarea{font-family:inherit}
+
+/* ---- one card material (was: near-black cards beside purple glass rows) ---- */
+.home-shelf-card,.artist-card,.smart-card,.playlist-collection-card,.home-mix-card,.apple-playlist-tile{background:linear-gradient(180deg,var(--surface-2),var(--surface-1));border-color:var(--line-1);box-shadow:var(--elev-1)}
+.home-shelf-card:hover,.artist-card:hover,.smart-card:hover,.playlist-collection-card:hover,.home-mix-card:hover,.apple-playlist-tile:hover{background:linear-gradient(180deg,var(--surface-3),var(--surface-2));border-color:var(--line-accent);box-shadow:var(--elev-2)}
+.album-item{box-shadow:var(--elev-1)}
+.album-item:hover{box-shadow:var(--elev-2)}
+.params-panel{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.03));border-color:var(--line-1);max-width:none;width:100%}
+.playback-frame,.eq-box,.setup-card{background:linear-gradient(180deg,var(--surface-2),var(--surface-1));border-color:var(--line-1)}
+.param-card,.settings-inner-card{background:var(--surface-1);border-color:var(--line-1)}
+.param-card:hover,.settings-inner-card:hover{border-color:var(--line-2)}
+
+/* ---- search stays reachable while scrolling ---- */
+.search-bar-wrap{position:sticky;top:0;z-index:45;margin-bottom:var(--sp-2)}
+
+.home-hero-card{background:linear-gradient(135deg,rgba(124,58,237,.30) 0%,var(--surface-2) 58%,var(--surface-1) 100%);border-color:var(--line-accent);box-shadow:var(--elev-2)}
+.album-hero{background:linear-gradient(135deg,var(--album-surface-strong) 0%,var(--surface-2) 70%,var(--surface-1) 100%);box-shadow:var(--elev-2)}
+
+/* ---- artist hero surface ---- */
+.artist-hero{background:linear-gradient(135deg,rgba(124,58,237,.22) 0%,var(--surface-2) 62%,var(--surface-1) 100%);border-color:var(--line-accent);box-shadow:var(--elev-2)}
+
+/* ---- artists: circular portraits, centred ---- */
+.artist-card{align-items:center;text-align:center}
+.artist-card-art{border-radius:50%;overflow:hidden;width:min(100%,168px);aspect-ratio:1/1}
+.artist-card-art img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+.artist-card-name{font-size:var(--fs-title)}
+.artist-card-stats,.artist-card-sub,.artist-card-top-track{color:var(--text-dim)}
+
+/* ---- controls ---- */
+.small-pill-btn,.icon-action,.circle-icon-btn,.playlist-sort-select{transition:background var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
+.small-pill-btn:active,.icon-action:active,.circle-icon-btn:active,.add-files-btn:active,.settings-primary-btn:active{transform:scale(.96)}
+.small-pill-btn,.icon-action{min-height:30px}
+.playlist-sort-select{appearance:none;-webkit-appearance:none;background-color:var(--surface-2);background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23e9d8ff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>");background-repeat:no-repeat;background-position:right 11px center;border:1px solid var(--line-2);border-radius:var(--r-pill);color:var(--text-main);padding:7px 30px 7px 14px;font-size:var(--fs-small);font-weight:600;cursor:pointer}
+.am-select-pill{padding-right:30px!important;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23e9d8ff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")!important;background-repeat:no-repeat!important;background-position:right 11px center!important}
+.playlist-sort-select:hover{background-color:var(--surface-3);border-color:var(--line-accent)}
+.playlist-sort-select option{background:#1b1328;color:#fff}
+.all-tracks-checkbox{appearance:none;-webkit-appearance:none;width:18px;height:18px;border-radius:6px;border:1.5px solid rgba(255,255,255,.3);background:transparent;cursor:pointer;display:inline-grid;place-content:center;transition:background var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease)}
+.all-tracks-checkbox:hover{border-color:var(--accent)}
+.all-tracks-checkbox:checked{background:var(--accent-strong);border-color:var(--accent-strong);background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><path d='m5 12 5 5L20 7'/></svg>");background-size:12px;background-repeat:no-repeat;background-position:center}
+
+/* ---- rows ---- */
+.track-item{transition:background var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease)}
+.track-item:hover{border-color:var(--line-accent)}
+.is-audio-playing .track-item.active .track-index{font-size:0;display:inline-block;width:14px;height:14px;background:linear-gradient(var(--accent),var(--accent)) 0 100%/3px 40% no-repeat,linear-gradient(var(--accent),var(--accent)) 5px 100%/3px 80% no-repeat,linear-gradient(var(--accent),var(--accent)) 10px 100%/3px 60% no-repeat;animation:eqBars .9s ease-in-out infinite alternate}
+@keyframes eqBars{0%{background-size:3px 30%,3px 90%,3px 50%}50%{background-size:3px 85%,3px 35%,3px 95%}100%{background-size:3px 55%,3px 70%,3px 30%}}
+
+/* ---- dock time labels ---- */
+.scrub-row{display:flex;align-items:center;gap:var(--sp-3)}
+.scrub-row .scrub-slider{flex:1;min-width:0}
+.dock-time{flex:0 0 40px;font-size:var(--fs-caption);font-weight:600;color:var(--text-dim);font-variant-numeric:tabular-nums}
+.dock-time.is-total{text-align:left}
+.dock-time.is-elapsed{text-align:right}
+
+/* ---- Up Next drawer: fixes row layout + opaque surface ---- */
+.shared-queue-drawer{background:#17111f;border-color:var(--line-2);box-shadow:var(--elev-3)}
+.queue-drawer-item{background:var(--surface-2);border-color:var(--line-1)}
+.queue-drawer-item:hover{background:var(--surface-3);border-color:var(--line-accent)}
+.queue-item-main{display:flex;flex-direction:column;align-items:flex-start;gap:1px;background:none;border:0;padding:0;margin:0;text-align:left;font:inherit;color:inherit;cursor:pointer;min-width:0}
+.queue-item-main .queue-item-title,.queue-item-main .queue-item-artist{display:block;max-width:100%}
+.queue-drawer-item.is-context .queue-item-main{opacity:.85}
+
+/* ---- Wave: lyric panel clips its own header; calmer cards ---- */
+.wave-lyrics-panel,.wave-info-card{overflow:hidden}
+.wave-lyrics-panel{overflow-y:auto}
+.wave-lyrics-panel>.wave-lyrics-header{margin:-20px -24px 4px;border-radius:0}
+
+/* ---- toasts / overlays share the elevation scale ---- */
+.toast{box-shadow:var(--elev-2)}
+.shortcuts-card{box-shadow:var(--elev-3)}
+
+/* ---- empty state ---- */
+.empty-state,.playlist-empty-state{border-radius:var(--r-lg);color:var(--text-dim);font-size:var(--fs-body)}
+
+@media (prefers-reduced-motion:reduce){.is-audio-playing .track-item.active .track-index{animation:none}}
+
+/* ---- missing artwork: a designed placeholder instead of a blank gap / black square ---- */
+img:not([src]):not(.boot-icon){visibility:visible!important;object-fit:cover;content:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%233a2160'/><stop offset='1' stop-color='%231a1030'/></linearGradient></defs><rect width='24' height='24' fill='url(%23g)'/><g transform='translate(6 6) scale(.5)' fill='none' stroke='%23b794f4' stroke-opacity='.7' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></g></svg>")}
+div.track-cover,div.dock-cover{background-color:#2a1745;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b794f4' stroke-opacity='.65' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></svg>"),linear-gradient(135deg,#3a2160,#1a1030);background-repeat:no-repeat;background-position:center;background-size:42% auto,cover}
+/* ---- playlist hero collage / single cover fill their frame ---- */
+.apple-playlist-hero-art,.apple-tile-media{overflow:hidden}
+.apple-tile-collage{display:grid;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(2,1fr);width:100%;height:100%}
+.apple-tile-collage img,.apple-playlist-hero-art>img,.apple-tile-media>img{width:100%;height:100%;object-fit:cover;display:block}
+/* ---- search: focus ring belongs to the pill, not the inner input ---- */
+.search-input-shell input:focus,.search-input-shell input:focus-visible{outline:none;box-shadow:none}
+.search-input-shell:focus-within{border-color:var(--line-accent);box-shadow:0 0 0 3px var(--accent-soft),var(--elev-1)}
+
+.empty-state-rich{display:flex;flex-direction:column;align-items:center;gap:var(--sp-2);padding:var(--sp-6) var(--sp-5);text-align:center}
+.empty-state-icon{color:var(--accent);opacity:.9;margin-bottom:var(--sp-1)}
+.empty-state-title{font-size:var(--fs-heading);font-weight:700;color:var(--text-main)}
+.empty-state-sub{max-width:420px;font-size:var(--fs-body);line-height:1.5;color:var(--text-dim);margin-bottom:var(--sp-2)}
+
+/* ---- queue header + sticky search fixes ---- */
+.queue-drawer-header{flex-wrap:wrap;row-gap:8px}
+.queue-drawer-title{display:flex;align-items:center;gap:8px;white-space:nowrap;flex:1 1 auto;min-width:0}
+.queue-shuffle-chip{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:rgba(196,155,255,.16);color:var(--text-main);border:1px solid var(--line-accent)}
+.queue-drawer-actions{flex-wrap:wrap;justify-content:flex-end}
+.queue-more-note{text-align:center;padding:8px 4px}
+
+.search-input-shell{background:rgba(26,16,40,.96)}
+.search-bar-wrap{padding-bottom:14px}
+
+/* ---- layering + artist card overflow ---- */
+.dock-player{z-index:130}
+.artist-card>*{max-width:100%;min-width:0}
+.artist-card-name,.artist-card-stats,.artist-card-sub,.artist-card-top-track{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

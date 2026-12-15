@@ -291,3 +291,8 @@
 .update-control-wrap { align-items: center; gap: 10px; }
 .update-progress-track { width: 110px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
 .update-progress-fill { height: 100%; background: #c084fc; transition: width 160ms ease; }
+
+.all-tracks-inline-search,.playlist-filter-pill-input{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:var(--text-main);outline:none}
+.all-tracks-inline-search::placeholder,.playlist-filter-pill-input::placeholder{color:var(--text-dim)}
+.all-tracks-inline-search:focus,.playlist-filter-pill-input:focus{border-color:rgba(196,155,255,.5)}
+.all-tracks-show-more{display:block;margin:14px auto 6px}

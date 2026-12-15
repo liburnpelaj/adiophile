@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 const writeQueues = new Map();
-let cachedState = null;
+const COVER_NAME_RE = /^[0-9a-f]{16}\.(?:jpg|png|webp|gif)$/, COVER_ORPHAN_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+let cachedState = null, tmpCounter = 0;
 
 const getStateFilePath = (app) => path.join(app.getPath('userData'), 'adiophile-state.json');
 const getCoversDir = (app) => path.join(app.getPath('userData'), 'covers');
@@ -73,15 +74,59 @@ function sanitizeStateForDisk(app, payload) {
   return next;
 }
 
+// Write to a unique temp file then rename, so a crash mid-write can never leave a truncated state file.
+async function writeFileAtomic(filePath, contents) {
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${tmpCounter++}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, contents, 'utf-8');
+    await fs.promises.rename(tmp, filePath);
+  } catch (err) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+// Reads the main state file, falling back to the last known-good backup if it is missing or corrupt.
+function readStateJsonSync(filePath) {
+  for (const candidate of [filePath, `${filePath}.bak`]) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, 'utf-8');
+      return { raw, parsed: JSON.parse(raw), fromBackup: candidate !== filePath };
+    } catch (_) {}
+  }
+  return null;
+}
+
+// Removes cover files older than 7 days that are not mentioned anywhere in the saved state.
+function pruneOrphanCovers(app, raw, parsed) {
+  if (!parsed || !Array.isArray(parsed.tracks) || typeof raw !== 'string') return;
+  (async () => {
+    try {
+      const dir = getCoversDir(app), names = await fs.promises.readdir(dir).catch(() => null);
+      if (!names || !names.length) return;
+      const referenced = new Set(raw.match(/[0-9a-f]{16}\.(?:jpg|png|webp|gif)/g) || []), cutoff = Date.now() - COVER_ORPHAN_MAX_AGE_MS;
+      for (const name of names) {
+        if (!COVER_NAME_RE.test(name) || referenced.has(name)) continue;
+        const full = path.join(dir, name), stat = await fs.promises.stat(full).catch(() => null);
+        if (stat && stat.isFile() && stat.mtimeMs < cutoff) await fs.promises.unlink(full).catch(() => {});
+      }
+    } catch (_) {}
+  })();
+}
+
 export function loadState(app) {
   const filePath = getStateFilePath(app);
   try {
-    if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf-8');
-    const parsed = JSON.parse(raw);
-    const cleaned = sanitizeStateForDisk(app, parsed);
+    const found = readStateJsonSync(filePath);
+    if (!found) return null;
+    const cleaned = sanitizeStateForDisk(app, found.parsed);
     cachedState = cleaned;
-    if (JSON.stringify(cleaned) !== raw) fs.promises.writeFile(filePath, JSON.stringify(cleaned), 'utf-8').catch(() => {});
+    const serialized = JSON.stringify(cleaned);
+    const refreshBackup = () => fs.promises.copyFile(filePath, `${filePath}.bak`).catch(() => {});
+    if (found.fromBackup || serialized !== found.raw) writeFileAtomic(filePath, serialized).then(refreshBackup).catch(() => {});
+    else refreshBackup();
+    pruneOrphanCovers(app, found.raw, found.parsed);
     return cachedState;
   } catch (_) {
     return null;
@@ -90,18 +135,7 @@ export function loadState(app) {
 
 export async function loadStateAsync(app) {
   if (cachedState) return cachedState;
-  const filePath = getStateFilePath(app);
-  try {
-    await fs.promises.access(filePath, fs.constants.F_OK);
-    const raw = await fs.promises.readFile(filePath, 'utf-8');
-    const parsed = JSON.parse(raw);
-    const cleaned = sanitizeStateForDisk(app, parsed);
-    cachedState = cleaned;
-    if (JSON.stringify(cleaned) !== raw) fs.promises.writeFile(filePath, JSON.stringify(cleaned), 'utf-8').catch(() => {});
-    return cachedState;
-  } catch (_) {
-    return null;
-  }
+  return loadState(app);
 }
 
 export function saveState(app, payload) {
@@ -115,10 +149,10 @@ export function saveState(app, payload) {
       const merged = { ...base, ...cleanedIncoming };
       cachedState = merged;
       await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-      await fs.promises.writeFile(filePath, JSON.stringify(merged), 'utf-8');
+      await writeFileAtomic(filePath, JSON.stringify(merged));
       return true;
     })
-    .catch(() => false);
+    .catch((err) => { console.error('[Adiophile] saveState failed:', err); return false; });
   writeQueues.set(filePath, next);
   return next;
 }

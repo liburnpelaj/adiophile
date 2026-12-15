@@ -1,9 +1,11 @@
 const { contextBridge, ipcRenderer, webUtils, nativeImage } = require('electron');
-const fs = require('node:fs');
-const path = require('node:path');
+// fs/path are optional: sandboxed preloads cannot require them, and the icon is then served by the app:getIconDataUrl IPC instead.
+let fs = null, path = null;
+try { fs = require('node:fs'); path = require('node:path'); } catch (_) {}
 
 const appIconDataUrl = (() => {
   try {
+    if (!fs || !path) return '';
     const candidates = process.platform === 'win32'
       ? ['icon.ico', 'icon.png', 'icon.icns']
       : process.platform === 'darwin'
@@ -35,7 +37,9 @@ contextBridge.exposeInMainWorld('adiophile', {
   setSleepBlocker: (active) => ipcRenderer.invoke('app:setSleepBlocker', Boolean(active)),
   getUpdateState: () => ipcRenderer.invoke('update:getState'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  setAutoUpdate: (enabled) => ipcRenderer.invoke('update:setAuto', Boolean(enabled)),
   onUpdateStatus: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('update:status', h); return () => ipcRenderer.removeListener('update:status', h); },
   onMenuAction: (cb) => { const h = (_e, a) => cb(a); ipcRenderer.on('menu:action', h); return () => ipcRenderer.removeListener('menu:action', h); },
   onOpenedFromFinder: (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on('files:openedFromFinder', h); return () => ipcRenderer.removeListener('files:openedFromFinder', h); },

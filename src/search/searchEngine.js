@@ -60,13 +60,6 @@ function scoreMultiTermNormalized(normalizedFields, terms) {
   return total;
 }
 
-function getLyricsText(track) {
-  if (!track) return "";
-  if (track.lyrics) return String(track.lyrics);
-  const remote = track.remoteMeta || {};
-  return [remote.plainLyrics, remote.syncedLyrics].filter(Boolean).join("\n");
-}
-
 function getTagsText(track) {
   if (!track) return "";
   const tags = track.tags ?? track.remoteMeta?.tags;
@@ -77,54 +70,55 @@ function trackIdsLength(playlist) {
   return Array.isArray(playlist?.trackIds) ? playlist.trackIds.length : 0;
 }
 
-function scoreAndExtractLyricMatch(lyricsText, terms) {
-  if (!lyricsText || !terms.length) return null;
-  const normalizedLyrics = normalizeQuery(lyricsText);
-  if (!normalizedLyrics) return null;
+const TIMESTAMP_RE = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, META_TAG_RE = /^\s*\[(?:ti|ar|al|by|offset|re|ve|length):[^\]]*\]\s*$/gim;
+// Plain lyrics win; synced lyrics are only used when plain is missing, with timestamps stripped (so "12" doesn't match "[00:12.30]").
+function getLyricsText(track) {
+  if (!track) return "";
+  if (track.lyrics) return String(track.lyrics);
+  const remote = track.remoteMeta || {};
+  if (remote.plainLyrics) return String(remote.plainLyrics);
+  return remote.syncedLyrics ? String(remote.syncedLyrics).replace(META_TAG_RE, "").replace(TIMESTAMP_RE, "") : "";
+}
 
-  let hitCount = 0;
-  let earliestIdx = Infinity;
-  let matchedTerm = terms[0];
+// Folding/lower-casing every lyric on every keystroke was the slowest part of search; cache it per track object.
+const lyricsFoldCache = new WeakMap();
+function getFoldedLyrics(track) {
+  const text = getLyricsText(track);
+  if (!text) return null;
+  const hit = lyricsFoldCache.get(track);
+  if (hit && hit.text === text) return hit;
+  const entry = { text, fold: foldDiacritics(text).toLowerCase() };
+  lyricsFoldCache.set(track, entry);
+  return entry;
+}
 
+const fieldCache = new WeakMap();
+function getTrackFieldSet(track, resolvedTitle) {
+  const tags = getTagsText(track);
+  const sig = `${track.title}\u0001${resolvedTitle}\u0001${track.artist}\u0001${track.album}\u0001${tags}`;
+  const hit = fieldCache.get(track);
+  if (hit && hit.sig === sig) return hit.fields;
+  const fields = [track.title, resolvedTitle, track.artist, track.album, tags].map(normalizeQuery);
+  fieldCache.set(track, { sig, fields });
+  return fields;
+}
+
+function scoreAndExtractLyricMatch(entry, terms) {
+  if (!entry || !terms.length) return null;
+  const { text, fold } = entry;
+  let hitCount = 0, earliestIdx = Infinity, matchedTerm = terms[0];
   for (const term of terms) {
-    const idx = normalizedLyrics.indexOf(term);
+    const idx = fold.indexOf(term);
     if (idx === -1) return null;
-
     let cursor = idx;
-    while (cursor !== -1) {
-      hitCount += 1;
-      cursor = normalizedLyrics.indexOf(term, cursor + term.length);
-    }
-
-    if (idx < earliestIdx) {
-      earliestIdx = idx;
-      matchedTerm = term;
-    }
+    while (cursor !== -1) { hitCount += 1; cursor = fold.indexOf(term, cursor + term.length); }
+    if (idx < earliestIdx) { earliestIdx = idx; matchedTerm = term; }
   }
-
   if (!Number.isFinite(earliestIdx)) return null;
-
-  const ratio = normalizedLyrics.length > 0 ? earliestIdx / normalizedLyrics.length : 0;
-  const approxPos = Math.max(
-    0,
-    Math.min(lyricsText.length - 1, Math.floor(ratio * lyricsText.length))
-  );
-  const rawHitIdx = lyricsText.toLowerCase().indexOf(matchedTerm, Math.max(0, approxPos - 24));
-  const anchorIdx = rawHitIdx !== -1 ? rawHitIdx : approxPos;
-
-  const start = Math.max(0, anchorIdx - 36);
-  const end = Math.min(lyricsText.length, anchorIdx + matchedTerm.length + 48);
-  const snippet = lyricsText
-    .slice(start, end)
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  const earlyBonus = earliestIdx < 120 ? 15 : 0;
-  const densityBonus = Math.min(25, (hitCount - terms.length) * 6);
-  const score = 40 + earlyBonus + densityBonus;
-
-  return { snippet, score };
+  const start = Math.max(0, earliestIdx - 36), end = Math.min(text.length, earliestIdx + matchedTerm.length + 48);
+  const snippet = text.slice(start, end).replace(/\s+/g, " ").trim();
+  const earlyBonus = earliestIdx < 120 ? 15 : 0, densityBonus = Math.min(25, Math.max(0, hitCount - terms.length) * 6);
+  return { snippet, score: 40 + earlyBonus + densityBonus };
 }
 
 function applyLimit(list, limit, defaultMax) {
@@ -171,13 +165,7 @@ export function runLibrarySearch(
     }
 
     if (activeScope === "all" || activeScope === "tracks") {
-      const normalizedFields = [
-        normalizeQuery(track.title),
-        normalizeQuery(resolvedTitle),
-        normalizeQuery(track.artist),
-        normalizeQuery(track.album),
-        normalizeQuery(getTagsText(track)),
-      ];
+      const normalizedFields = getTrackFieldSet(track, resolvedTitle);
       const metaScore = scoreMultiTermNormalized(normalizedFields, terms);
       if (metaScore > 0) {
         matchedTracks.push({
@@ -194,8 +182,7 @@ export function runLibrarySearch(
     }
 
     if (activeScope === "all" || activeScope === "lyrics") {
-      const lyricsText = getLyricsText(track);
-      const lyricMatch = scoreAndExtractLyricMatch(lyricsText, terms);
+      const lyricMatch = scoreAndExtractLyricMatch(getFoldedLyrics(track), terms);
       if (lyricMatch) {
         matchedLyrics.push({
           kind: "lyric",

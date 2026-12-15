@@ -11,10 +11,13 @@ import {
   togglePlayback,
   toggleTrackFavorite,
   enqueueTrackId,
-  playCollectionTracks
+  playCollectionTracks,
+  resolveMediaImageSrc
 } from '../../audio/engine.js';
 import { createIcon } from '../../ui/icons.js';
+import { showToast } from '../../ui/toast.js';
 import { runAllSearch } from '../../search/searchEngine.js';
+import { openTrackContextMenu } from '../home/trackOverlays.js';
 
 function getDisplayTitle(track) {
   if (track?.title && String(track.title).trim()) return String(track.title).trim();
@@ -29,13 +32,10 @@ function getDisplayTitle(track) {
   return 'Untitled';
 }
 
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
-  return '';
-}
+const resolveCoverSrc = resolveMediaImageSrc;
+const sortCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+const ALL_TRACKS_PAGE = 150;
+let allTracksRenderedCount = ALL_TRACKS_PAGE, allTracksListKey = '';
 
 function getTrackFormatTag(track) {
   const raw =
@@ -44,18 +44,20 @@ function getTrackFormatTag(track) {
       ? track.filePath.split('.').pop().trim()
       : '');
   const upper = raw.toUpperCase();
+  // ALAC is checked before AAC/M4A (it lives in .m4a containers); "MPEG Layer 3" is MP3.
   if (upper.includes('FLAC')) return 'FLAC';
-  if (upper.includes('MP3')) return 'MP3';
-  if (upper.includes('AAC') || upper.includes('M4A')) return 'AAC';
   if (upper.includes('ALAC')) return 'ALAC';
+  if (upper.includes('MP3') || upper.includes('LAYER 3') || upper.includes('LAYER3')) return 'MP3';
+  if (upper.includes('AAC') || upper.includes('M4A') || upper.includes('MP4')) return 'AAC';
   if (upper.includes('WAV')) return 'WAV';
-  if (upper.includes('OGG') || upper.includes('OPUS')) return 'OGG';
-  return upper || 'OTHER';
+  if (upper.includes('OGG') || upper.includes('OPUS') || upper.includes('OGA')) return 'OGG';
+  if (upper.includes('AIFF') || upper === 'AIF') return 'AIFF';
+  return upper.split(/[\s/]/)[0] || 'OTHER';
 }
 
 function getBitrateBucket(track) {
   const br = Number(track.bitrate) || 0;
-  if (br >= 700 || getTrackFormatTag(track) === 'FLAC' || getTrackFormatTag(track) === 'WAV') {
+  if (br >= 700 || ['FLAC', 'WAV', 'ALAC', 'AIFF'].includes(getTrackFormatTag(track))) {
     return 'lossless';
   }
   if (br >= 320) return '320';
@@ -117,7 +119,7 @@ function getFilteredAndSortedTracks() {
     const fmt = getTrackFormatTag(t).toLowerCase();
     if (formatFilter !== 'all') {
       if (formatFilter === 'lossless') {
-        if (!['flac', 'alac', 'wav'].includes(fmt)) return false;
+        if (!['flac', 'alac', 'wav', 'aiff'].includes(fmt)) return false;
       } else if (fmt !== formatFilter) {
         return false;
       }
@@ -138,6 +140,10 @@ function getFilteredAndSortedTracks() {
 
   const scoredItems = scoreTracksForQuery(baseList, activeQuery);
 
+  // Titles are computed once per track (not once per comparison), and one shared Collator replaces repeated localeCompare calls.
+  const titles = new Map();
+  const titleOf = (t) => { let v = titles.get(t); if (v === undefined) { v = getDisplayTitle(t); titles.set(t, v); } return v; };
+  const strOf = (v) => String(v || '');
   scoredItems.sort((a, b) => {
     if (hasSearch && b.score !== a.score) {
       return b.score - a.score;
@@ -145,40 +151,16 @@ function getFilteredAndSortedTracks() {
 
     let cmp = 0;
     switch (sortField) {
-      case 'artist':
-        cmp = String(a.track.artist || '').localeCompare(String(b.track.artist || ''), undefined, {
-          sensitivity: 'base'
-        });
-        break;
-      case 'album':
-        cmp = String(a.track.album || '').localeCompare(String(b.track.album || ''), undefined, {
-          sensitivity: 'base'
-        });
-        break;
-      case 'duration':
-        cmp = (Number(a.track.duration) || 0) - (Number(b.track.duration) || 0);
-        break;
-      case 'dateAdded':
-        cmp = getDateAddedValue(a.track) - getDateAddedValue(b.track);
-        break;
-      case 'plays':
-        cmp = (Number(a.track.plays) || 0) - (Number(b.track.plays) || 0);
-        break;
-      case 'bitrate':
-        cmp = (Number(a.track.bitrate) || 0) - (Number(b.track.bitrate) || 0);
-        break;
+      case 'artist': cmp = sortCollator.compare(strOf(a.track.artist), strOf(b.track.artist)); break;
+      case 'album': cmp = sortCollator.compare(strOf(a.track.album), strOf(b.track.album)); break;
+      case 'duration': cmp = (Number(a.track.duration) || 0) - (Number(b.track.duration) || 0); break;
+      case 'dateAdded': cmp = getDateAddedValue(a.track) - getDateAddedValue(b.track); break;
+      case 'plays': cmp = (Number(a.track.plays) || 0) - (Number(b.track.plays) || 0); break;
+      case 'bitrate': cmp = (Number(a.track.bitrate) || 0) - (Number(b.track.bitrate) || 0); break;
       case 'title':
-      default:
-        cmp = getDisplayTitle(a.track).localeCompare(getDisplayTitle(b.track), undefined, {
-          sensitivity: 'base'
-        });
-        break;
+      default: cmp = sortCollator.compare(titleOf(a.track), titleOf(b.track)); break;
     }
-    if (cmp === 0) {
-      cmp = getDisplayTitle(a.track).localeCompare(getDisplayTitle(b.track), undefined, {
-        sensitivity: 'base'
-      });
-    }
+    if (cmp === 0) cmp = sortCollator.compare(titleOf(a.track), titleOf(b.track));
     return cmp * sortDir;
   });
 
@@ -202,12 +184,15 @@ function addTracksToPlaylist(playlistId, trackIds) {
   if (!pl) return;
   if (!Array.isArray(pl.trackIds)) pl.trackIds = [];
   const existing = new Set(pl.trackIds);
+  let added = 0;
   for (const id of trackIds) {
     if (id && !existing.has(id)) {
       pl.trackIds.push(id);
       existing.add(id);
+      added += 1;
     }
   }
+  showToast(added ? `Added ${added} ${added === 1 ? 'track' : 'tracks'} to "${pl.name}"` : `Already in "${pl.name}"`, { duration: 2200 });
   try {
     persistAdiophileState({ includeTracks: true });
   } catch {
@@ -238,11 +223,15 @@ function buildTracksResultsNode(filteredTracks, orderedIds, selectedSet, current
   const stack = document.createElement('div');
   stack.className = 'tracks-stack';
 
-  filteredTracks.forEach((track, index) => {
+  // Rows are rendered in pages; the DOM used to hold every track in the library at once.
+  const appendRows = (from, to) => {
+  const liveSelected = new Set(state.selectedTrackIds || []);
+  for (let index = from; index < to; index++) {
+    const track = filteredTracks[index];
     const displayTitle = getDisplayTitle(track);
     const isCurrent = Boolean(current && current.id === track.id);
     const isPlayingCurrent = Boolean(isCurrent && state.isPlaying);
-    const isChecked = selectedSet.has(track.id);
+    const isChecked = liveSelected.has(track.id);
     const fmtTag = getTrackFormatTag(track);
     const brLabel = track.bitrate ? `${track.bitrate} kbps` : fmtTag;
 
@@ -250,6 +239,7 @@ function buildTracksResultsNode(filteredTracks, orderedIds, selectedSet, current
     row.className = `track-item ${isCurrent ? 'active' : ''} ${
       isChecked ? 'is-selected' : ''
     } ${track.missing ? 'missing' : ''}`;
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTrackContextMenu(track.id, e.clientX, e.clientY); });
     row.addEventListener('click', () => {
       if (isCurrent) {
         togglePlayback();
@@ -387,9 +377,28 @@ function buildTracksResultsNode(filteredTracks, orderedIds, selectedSet, current
     row.appendChild(left);
     row.appendChild(right);
     stack.appendChild(row);
-  });
+  }
+  };
 
-  return stack;
+  const wrapper = document.createElement('div');
+  wrapper.appendChild(stack);
+  let shown = Math.min(allTracksRenderedCount, filteredTracks.length);
+  appendRows(0, shown);
+  if (shown < filteredTracks.length) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'small-pill-btn all-tracks-show-more';
+    const label = () => `Show more (${filteredTracks.length - shown} remaining)`;
+    more.textContent = label();
+    more.addEventListener('click', () => {
+      const next = Math.min(filteredTracks.length, shown + ALL_TRACKS_PAGE);
+      appendRows(shown, next);
+      shown = next; allTracksRenderedCount = shown;
+      if (shown >= filteredTracks.length) more.remove(); else more.textContent = label();
+    });
+    wrapper.appendChild(more);
+  }
+  return wrapper;
 }
 
 export function renderAllTracksView() {
@@ -397,9 +406,12 @@ export function renderAllTracksView() {
     state.selectedTrackIds = [];
   }
 
-  let selectedSet = new Set(state.selectedTrackIds);
   const filteredTracks = getFilteredAndSortedTracks();
   const orderedIds = filteredTracks.map((t) => t.id);
+  // Drop selections for tracks that no longer exist, and restart paging only when the result set really changed.
+  { const valid = new Set((state.tracks || []).map((t) => t && t.id)); const kept = state.selectedTrackIds.filter((id) => valid.has(id)); if (kept.length !== state.selectedTrackIds.length) state.selectedTrackIds = kept; }
+  let selectedSet = new Set(state.selectedTrackIds);
+  { const key = `${state.searchQuery || ''}|${state.searchScope || ''}|${state.allTracksFormatFilter || ''}|${state.allTracksBitrateFilter || ''}|${state.allTracksSortField || ''}|${state.allTracksSortDir || ''}|${orderedIds.length}|${orderedIds[0] || ''}`; if (key !== allTracksListKey) { allTracksListKey = key; allTracksRenderedCount = ALL_TRACKS_PAGE; } }
   const totalDur = filteredTracks.reduce((acc, t) => acc + (Number(t.duration) || 0), 0);
   const current = getCurrentTrack();
 
@@ -594,6 +606,15 @@ export function renderAllTracksView() {
   const batchActions = document.createElement('div');
   batchActions.className = 'playlist-toolbar-controls';
 
+  const clearRowSelectionUi = () => {
+    state.selectedTrackIds = [];
+    wrap.querySelectorAll('.track-item.is-selected').forEach((el) => {
+      el.classList.remove('is-selected');
+      const rowCb = el.querySelector('.all-tracks-checkbox');
+      if (rowCb) rowCb.checked = false;
+    });
+  };
+
   const syncBatchUi = () => {
     selectedSet = new Set(state.selectedTrackIds || []);
     selectAllCb.checked =
@@ -661,7 +682,7 @@ export function renderAllTracksView() {
         if (!e.target.value) return;
         addTracksToPlaylist(e.target.value, targetIds);
         e.target.value = '';
-        state.selectedTrackIds = [];
+        clearRowSelectionUi();
         syncBatchUi();
       });
       batchActions.appendChild(plSelect);
@@ -672,12 +693,7 @@ export function renderAllTracksView() {
     clearSelBtn.className = 'small-pill-btn';
     clearSelBtn.textContent = 'Clear';
     clearSelBtn.addEventListener('click', () => {
-      state.selectedTrackIds = [];
-      wrap.querySelectorAll('.track-item.is-selected').forEach((el) => {
-        el.classList.remove('is-selected');
-        const rowCb = el.querySelector('.all-tracks-checkbox');
-        if (rowCb) rowCb.checked = false;
-      });
+      clearRowSelectionUi();
       syncBatchUi();
     });
     batchActions.appendChild(clearSelBtn);

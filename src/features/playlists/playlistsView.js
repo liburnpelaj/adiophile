@@ -4,10 +4,13 @@ import {
   togglePlayback,
   toggleTrackFavorite,
   playCollectionTracks,
-  appendTrackToQueue
+  appendTrackToQueue,
+  resolveMediaImageSrc
 } from '../../audio/engine.js';
-import { createIcon } from '../../ui/icons.js';
+import { createIcon, makeActivatable } from '../../ui/icons.js';
+import { showUndoToast } from '../../ui/toast.js';
 import { runAllSearch } from '../../search/searchEngine.js';
+import { openTrackContextMenu } from '../home/trackOverlays.js';
 
 const PLAYLIST_ACCENTS = [
   '#a855f7',
@@ -90,12 +93,15 @@ function enqueuePlaylistTracks(trackIds) {
   }
 }
 
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
-  return '';
+const resolveCoverSrc = resolveMediaImageSrc;
+
+// id -> track lookup, rebuilt only when the library array changes (was an O(n) scan per playlist track per render).
+let trackMapCache = { ref: null, len: -1, map: new Map() };
+function getTrackMap() {
+  const list = Array.isArray(state.tracks) ? state.tracks : [];
+  if (trackMapCache.ref === list && trackMapCache.len === list.length) return trackMapCache.map;
+  const map = new Map(); for (const t of list) if (t) map.set(t.id, t);
+  trackMapCache = { ref: list, len: list.length, map }; return map;
 }
 
 function applyCoverOrHide(img, src) {
@@ -164,7 +170,7 @@ function saveEditor(nameInputEl, descInputEl) {
       existing.accent = accent;
     }
   } else {
-    const newId = `pl-${Date.now()}`;
+    const newId = `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     state.customPlaylists.push({
       id: newId,
       name: trimmedName,
@@ -189,6 +195,7 @@ function saveEditor(nameInputEl, descInputEl) {
 }
 
 function deletePlaylistById(playlistId) {
+  const list = state.customPlaylists || [], target = list.find((x) => x.id === playlistId), targetIndex = list.indexOf(target);
   state.customPlaylists = (state.customPlaylists || []).filter((x) => x.id !== playlistId);
   if (editorState.editingId === playlistId) {
     editorState.open = false;
@@ -200,6 +207,11 @@ function deletePlaylistById(playlistId) {
   }
   saveStateSafe({ includeTracks: true });
   notify();
+  if (target) showUndoToast(`Deleted playlist "${target.name}"`, () => {
+    if ((state.customPlaylists || []).some((x) => x.id === target.id)) return;
+    const next = [...(state.customPlaylists || [])]; next.splice(Math.min(Math.max(targetIndex, 0), next.length), 0, target);
+    state.customPlaylists = next; saveStateSafe({ includeTracks: true }); notify();
+  });
 }
 
 function removeTrackFromPlaylist(playlistId, trackId) {
@@ -377,9 +389,8 @@ function renderPlaylistEditorBar() {
 }
 
 function renderArtworkSurface(targetEl, ids, fallbackTitle, iconSize) {
-  const covers = ids
-    .map((id) => state.tracks.find((tr) => tr.id === id)?.cover)
-    .filter(Boolean);
+  const trackMap = getTrackMap(), covers = [];
+  for (const id of ids) { const c = trackMap.get(id)?.cover; if (c) covers.push(c); if (covers.length >= 4) break; }
 
   if (covers.length >= 4) {
     const collage = document.createElement('div');
@@ -416,6 +427,7 @@ function buildAppleTileCard(pl, validIds, totalSec) {
   const tile = document.createElement('article');
   tile.className = 'smart-card playlist-collection-card playlist-studio-card apple-playlist-tile';
   tile.style.setProperty('--pl-accent', accent);
+  makeActivatable(tile, pl.name);
   tile.addEventListener('click', () => {
     activePlaylistId = pl.id;
     playlistLocalFilter = '';
@@ -508,6 +520,7 @@ function buildPlaylistTrackStack(pl, tracks, validIds, activeFilterText) {
 
     const row = document.createElement('div');
     row.className = `track-item playlist-stream-row ${isCurrent ? 'active' : ''}`;
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTrackContextMenu(track.id, e.clientX, e.clientY); });
     row.addEventListener('click', () => {
       if (isCurrent) {
         togglePlayback();
@@ -596,8 +609,9 @@ function buildPlaylistTrackStack(pl, tracks, validIds, activeFilterText) {
 function renderOpenedPlaylistView(container, pl, globalQuery = '') {
   const accent = pl.accent || PLAYLIST_ACCENTS[0];
   const ids = Array.isArray(pl.trackIds) ? pl.trackIds : [];
+  const trackMap = getTrackMap();
   const allTracks = ids
-    .map((id) => state.tracks.find((t) => t.id === id))
+    .map((id) => trackMap.get(id))
     .filter(Boolean);
 
   const uniqueArtistsCount = new Set(
@@ -886,9 +900,10 @@ export function renderPlaylistsView(container) {
 
   visiblePlaylists.forEach((pl) => {
     const ids = Array.isArray(pl.trackIds) ? pl.trackIds : [];
-    const validIds = ids.filter((id) => state.tracks.some((t) => t.id === id));
+    const trackMap = getTrackMap();
+    const validIds = ids.filter((id) => trackMap.has(id));
     const totalSec = validIds.reduce((sum, id) => {
-      const tr = state.tracks.find((x) => x.id === id);
+      const tr = trackMap.get(id);
       return sum + (Number(tr?.duration) || 0);
     }, 0);
 

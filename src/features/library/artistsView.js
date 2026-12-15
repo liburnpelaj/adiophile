@@ -11,10 +11,13 @@ import {
   togglePlayback,
   toggleTrackFavorite,
   enqueueTrackId,
-  playCollectionTracks
+  playCollectionTracks,
+  resolveMediaImageSrc
 } from '../../audio/engine.js';
-import { createIcon } from '../../ui/icons.js';
+import { createIcon, makeActivatable } from '../../ui/icons.js';
+import { resolveAlbumKey } from '../albums/albumsView.js';
 import { runAllSearch } from '../../search/searchEngine.js';
+import { openTrackContextMenu } from '../home/trackOverlays.js';
 
 function hasArtistTag(track) {
   return typeof track?.artist === 'string' && track.artist.trim().length > 0;
@@ -95,29 +98,28 @@ function buildAddArtistToPlaylistControl(trackIds) {
   return select;
 }
 
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) return encodeURI(`file://${trimmed}`);
-  return '';
-}
+const resolveCoverSrc = resolveMediaImageSrc;
 
 function splitArtists(rawArtist) {
   if (typeof rawArtist !== 'string' || !rawArtist.trim()) return [];
   const cleaned = rawArtist.trim();
   const parts = cleaned
-    .split(/\s*(?:,|&|;| feat\.?| ft\.?| featuring | x | vs\.? )\s*/i)
+    .split(/\s*;\s*|\s+(?:feat\.?|ft\.?|featuring)\s+/i) // only unambiguous separators: "Simon & Garfunkel", "Earth, Wind & Fire", "Tyler, The Creator" stay whole
     .map((s) => s.trim())
     .filter(Boolean);
   return parts.length ? parts : [cleaned];
 }
 
+// Every track belongs to at least one artist group; untagged tracks used to vanish from this view entirely.
+const UNKNOWN_ARTIST = 'Unknown Artist';
+function artistNames(track) { const names = splitArtists(track?.artist); return names.length ? names : [UNKNOWN_ARTIST]; }
+
+const plural = (n, one, many = `${one}s`) => `${n} ${Number(n) === 1 ? one : many}`;
 function formatFormatSummary(tracks) {
   const counts = new Map();
   for (const t of tracks) {
     const ext =
-      (t.formatInfo && String(t.formatInfo).trim()) ||
+      (t.formatInfo && String(t.formatInfo).trim().split(/[\s(]/)[0].toUpperCase()) ||
       (t.filePath && t.filePath.includes('.')
         ? t.filePath.split('.').pop().toUpperCase()
         : 'AUDIO');
@@ -131,8 +133,8 @@ export function buildArtistCatalog(tracks = state.tracks) {
   const map = new Map();
 
   for (const track of tracks || []) {
-    if (!hasArtistTag(track)) continue;
-    const names = splitArtists(track.artist);
+    if (!track) continue;
+    const names = artistNames(track);
     for (const name of names) {
       const key = name.toLowerCase();
       if (!map.has(key)) {
@@ -246,6 +248,7 @@ function renderTrackRow(track, index, queueIds, { showRankBadge = false } = {}) 
 
   const row = document.createElement('div');
   row.className = `track-item ${isCurrent ? 'active' : ''} ${track.missing ? 'missing' : ''}`;
+  row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTrackContextMenu(track.id, e.clientX, e.clientY); });
   row.addEventListener('click', () => {
     if (isCurrent) {
       togglePlayback();
@@ -307,7 +310,7 @@ function renderTrackRow(track, index, queueIds, { showRankBadge = false } = {}) 
   if (showRankBadge && (Number(track.plays) || 0) > 0) {
     const rankBadge = document.createElement('span');
     rankBadge.className = 'track-pop-badge';
-    rankBadge.textContent = `#${index + 1} · ${track.plays} plays`;
+    rankBadge.textContent = `#${index + 1} · ${plural(track.plays, 'play')}`;
     titleLine.appendChild(rankBadge);
   } else if (track.formatInfo) {
     const chip = document.createElement('span');
@@ -319,7 +322,7 @@ function renderTrackRow(track, index, queueIds, { showRankBadge = false } = {}) 
   const subEl = document.createElement('span');
   subEl.className = 'track-artist';
   const albumPart = track.album ? ` · ${track.album}` : ' · Single';
-  subEl.textContent = `${track.artist}${albumPart}`;
+  subEl.textContent = `${hasArtistTag(track) ? track.artist : UNKNOWN_ARTIST}${albumPart}`;
 
   textWrap.appendChild(titleLine);
   textWrap.appendChild(subEl);
@@ -361,15 +364,9 @@ function renderArtistDetail(artist, query = '') {
   const topBar = document.createElement('div');
   topBar.className = 'view-top-bar';
 
-  const leftHead = document.createElement('div');
   const eyebrow = document.createElement('div');
   eyebrow.className = 'view-eyebrow';
   eyebrow.textContent = 'Artist Profile';
-  const heading = document.createElement('h2');
-  heading.className = 'section-editorial-title';
-  heading.textContent = artist.name;
-  leftHead.appendChild(eyebrow);
-  leftHead.appendChild(heading);
 
   const backBtn = document.createElement('button');
   backBtn.type = 'button';
@@ -380,8 +377,8 @@ function renderArtistDetail(artist, query = '') {
     notify();
   });
 
-  topBar.appendChild(leftHead);
   topBar.appendChild(backBtn);
+  topBar.appendChild(eyebrow);
   wrap.appendChild(topBar);
 
   const hero = document.createElement('div');
@@ -418,11 +415,11 @@ function renderArtistDetail(artist, query = '') {
   const pills = document.createElement('div');
   pills.className = 'artist-meta-pills';
   [
-    `${artist.trackCount} ${artist.trackCount === 1 ? 'track' : 'tracks'}`,
+    plural(artist.trackCount, 'track'),
     formatTotalDuration(artist.totalDuration),
-    `${artist.totalPlays} local plays`,
-    `${artist.favoritesCount} favorites`
-  ].forEach((label) => {
+    plural(artist.totalPlays, 'local play'),
+    artist.favoritesCount > 0 ? plural(artist.favoritesCount, 'favorite') : null
+  ].filter(Boolean).forEach((label) => {
     const pill = document.createElement('span');
     pill.className = 'album-meta-pill';
     pill.textContent = label;
@@ -493,17 +490,17 @@ function renderArtistDetail(artist, query = '') {
     topHead.className = 'home-shelf-header';
     const topTitle = document.createElement('h3');
     topTitle.className = 'home-shelf-title';
-    topTitle.textContent = 'Top & Most-Played Tracks';
+    topTitle.textContent = artist.trackCount <= 5 ? 'Tracks' : 'Most Played';
     const topMeta = document.createElement('span');
     topMeta.className = 'album-meta-pill';
-    topMeta.textContent = `Top ${topList.length}`;
+    topMeta.textContent = artist.trackCount <= 5 ? plural(topList.length, 'track') : `Top ${topList.length}`;
     topHead.appendChild(topTitle);
     topHead.appendChild(topMeta);
     topSection.appendChild(topHead);
 
     const stack = document.createElement('div');
     stack.className = 'tracks-stack';
-    const topIds = topList.map((t) => t.id);
+    const topIds = allIds;
     topList.forEach((t, i) => {
       stack.appendChild(renderTrackRow(t, i, topIds, { showRankBadge: true }));
     });
@@ -511,7 +508,11 @@ function renderArtistDetail(artist, query = '') {
     wrap.appendChild(topSection);
   }
 
-  if (artist.albums.length) {
+  const albumsToShow = query
+    ? (() => { const ids = new Set(filterTracksWithSearch(artist.tracks, query).map((t) => t.id)); return artist.albums.filter((alb) => alb.tracks.some((t) => ids.has(t.id))); })()
+    : artist.albums;
+
+  if (albumsToShow.length) {
     const albSection = document.createElement('div');
     albSection.className = 'artist-section';
 
@@ -519,22 +520,23 @@ function renderArtistDetail(artist, query = '') {
     albHead.className = 'home-shelf-header';
     const albTitle = document.createElement('h3');
     albTitle.className = 'home-shelf-title';
-    albTitle.textContent = `Albums (${artist.albums.length})`;
+    albTitle.textContent = `Albums (${albumsToShow.length})`;
     albHead.appendChild(albTitle);
     albSection.appendChild(albHead);
 
     const grid = document.createElement('div');
     grid.className = 'artist-albums-grid';
 
-    artist.albums.forEach((alb) => {
+    albumsToShow.forEach((alb) => {
       const card = document.createElement('div');
       card.className = 'home-shelf-card';
       card.addEventListener('click', () => {
         state.route = 'albums';
-        state.selectedAlbumKey = alb.key;
+        state.selectedAlbumKey = (alb.tracks[0] && resolveAlbumKey(alb.tracks[0])) || alb.key;
         state.albumSortByPopular = false;
         notify();
       });
+      makeActivatable(card, alb.title);
 
       const artBox = document.createElement('div');
       artBox.className = 'home-shelf-art';
@@ -554,7 +556,7 @@ function renderArtistDetail(artist, query = '') {
       const subEl = document.createElement('div');
       subEl.className = 'home-shelf-artist';
       const dur = alb.tracks.reduce((acc, t) => acc + (Number(t.duration) || 0), 0);
-      subEl.textContent = `${alb.tracks.length} tracks · ${formatTotalDuration(dur)}`;
+      subEl.textContent = `${plural(alb.tracks.length, 'track')} · ${formatTotalDuration(dur)}`;
 
       card.appendChild(artBox);
       card.appendChild(nameEl);
@@ -584,7 +586,7 @@ function renderArtistDetail(artist, query = '') {
 
     const sStack = document.createElement('div');
     sStack.className = 'tracks-stack';
-    const singleIds = singlesList.map((t) => t.id);
+    const singleIds = allIds;
     singlesList.forEach((t, i) => {
       sStack.appendChild(renderTrackRow(t, i, singleIds, { showRankBadge: false }));
     });
@@ -600,7 +602,7 @@ export function renderArtistsView() {
   container.className = 'artists-view';
 
   const query = String(state.searchQuery || '').trim();
-  const taggedTracks = (Array.isArray(state.tracks) ? state.tracks : []).filter(hasArtistTag);
+  const taggedTracks = Array.isArray(state.tracks) ? state.tracks : [];
   const baseCatalog = buildArtistCatalog(taggedTracks);
 
   let catalog = baseCatalog;
@@ -624,9 +626,9 @@ export function renderArtistsView() {
       scoreByArtistKey.set(key, Math.max(scoreByArtistKey.get(key) || 0, Number(g.score) || 0));
     }
     for (const g of [...res.groups.tracks, ...res.groups.lyrics]) {
-      if (!g?.item || !hasArtistTag(g.item)) continue;
+      if (!g?.item) continue;
       const baseScore = (Number(g.score) || 0) * 0.7;
-      for (const name of splitArtists(g.item.artist)) {
+      for (const name of artistNames(g.item)) {
         const key = name.toLowerCase();
         scoreByArtistKey.set(key, Math.max(scoreByArtistKey.get(key) || 0, baseScore));
       }
@@ -716,6 +718,7 @@ export function renderArtistsView() {
       state.selectedArtistKey = artist.key;
       notify();
     });
+    makeActivatable(card, artist.name);
 
     const artWrap = document.createElement('div');
     artWrap.className = 'artist-card-art';
@@ -739,13 +742,13 @@ export function renderArtistsView() {
 
     const statsEl = document.createElement('div');
     statsEl.className = 'artist-card-stats';
-    statsEl.textContent = `${artist.trackCount} ${artist.trackCount === 1 ? 'track' : 'tracks'} · ${
+    statsEl.textContent = `${plural(artist.trackCount, 'track')} · ${
       artist.albumCount
     } ${artist.albumCount === 1 ? 'album' : 'albums'}`;
 
     const subEl = document.createElement('div');
     subEl.className = 'artist-card-sub';
-    subEl.textContent = `${formatTotalDuration(artist.totalDuration)} · ${artist.totalPlays} plays`;
+    subEl.textContent = `${formatTotalDuration(artist.totalDuration)} · ${plural(artist.totalPlays, 'play')}`;
 
     const topSnippet = document.createElement('div');
     topSnippet.className = 'artist-card-top-track';

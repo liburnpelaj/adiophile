@@ -1,11 +1,11 @@
 import { state, notify, formatCompactCount } from '../../state/store.js';
-import { playTrackById, toggleTrackFavorite, queueTrackNext, playCollectionTracks } from '../../audio/engine.js';
+import { playTrackById, toggleTrackFavorite, queueTrackNext, playCollectionTracks, resolveMediaImageSrc } from '../../audio/engine.js';
 import { openTrackContextMenu } from './trackOverlays.js';
-import { createIcon } from '../../ui/icons.js';
+import { createIcon, makeActivatable } from '../../ui/icons.js';
 
 const PAGE_SIZE = 75;
-let currentListRef = null, renderedCount = PAGE_SIZE;
-export const resetTracksPagination = () => { renderedCount = PAGE_SIZE; };
+let currentListKey = '', renderedCount = PAGE_SIZE;
+export const resetTracksPagination = () => { renderedCount = PAGE_SIZE; currentListKey = ''; };
 
 function getDisplayTitle(track) {
   if (track?.title && String(track.title).trim()) return String(track.title).trim();
@@ -30,12 +30,7 @@ function formatClock(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  return trimmed.startsWith('/') ? encodeURI(`file://${trimmed}`) : '';
-}
+const resolveCoverSrc = resolveMediaImageSrc;
 function applyCoverSrc(img, cover) {
   const safe = resolveCoverSrc(cover);
   if (safe) { img.src = safe; img.style.visibility = 'visible'; }
@@ -53,7 +48,7 @@ function formatCountChipLabel(remote = {}) {
 
 export function renderTrackRow(track, indexLabel = null, _popularityInfo = null) {
   const displayTitle = getDisplayTitle(track), displayArtist = getDisplayArtist(track);
-  const isMissing = state.missingTrackIds.includes(track.id), remote = track.remoteMeta || {};
+  const isMissing = (state.missingTrackIds || []).includes(track.id), remote = track.remoteMeta || {};
   const hasLyrics = Boolean(remote.plainLyrics || remote.syncedLyrics), countChipText = formatCountChipLabel(remote);
 
   const row = document.createElement('div');
@@ -206,6 +201,7 @@ function renderShelfSection(titleText, shelfTracks) {
     const displayTitle = getDisplayTitle(track), displayArtist = getDisplayArtist(track);
     const card = document.createElement('div'); card.className = `home-shelf-card ${state.currentTrackId === track.id ? 'active' : ''}`;
     card.addEventListener('click', () => playTrackById(track.id, false, shelfIds));
+    makeActivatable(card);
     card.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openTrackContextMenu(track.id, e.clientX, e.clientY); });
     const artWrap = document.createElement('div'); artWrap.className = 'home-shelf-art';
     const img = document.createElement('img'); applyCoverSrc(img, track.cover); img.alt = displayTitle; img.decoding = 'async'; img.loading = 'lazy';
@@ -219,12 +215,25 @@ function renderShelfSection(titleText, shelfTracks) {
 
 export function renderTracksView(container, tracks) {
   if (!tracks.length) {
-    currentListRef = null; renderedCount = PAGE_SIZE;
+    currentListKey = ''; renderedCount = PAGE_SIZE;
     const empty = document.createElement('div'); empty.className = 'empty-state';
-    empty.textContent = state.searchQuery.trim() ? `No tracks match "${state.searchQuery.trim()}".` : 'No audio tracks loaded yet. Select a music folder in Settings';
+    const q = state.searchQuery.trim();
+    if (q) { empty.textContent = `No tracks match "${q}".`; }
+    else {
+      // First-run / empty library: explain and offer the one action that fixes it.
+      empty.classList.add('empty-state-rich');
+      const icon = createIcon('tracks', { size: 36, strokeWidth: 1.5 }); icon.classList.add('empty-state-icon');
+      const h = document.createElement('div'); h.className = 'empty-state-title'; h.textContent = 'Your library is empty';
+      const sub = document.createElement('div'); sub.className = 'empty-state-sub'; sub.textContent = 'Choose a folder with your music and Adiophile will index it. You can also drag audio files into this window.';
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'add-files-btn settings-primary-btn no-drag'; btn.textContent = 'Choose music folder';
+      btn.addEventListener('click', () => { state.route = 'settings'; notify(); });
+      empty.append(icon, h, sub, btn);
+    }
     container.appendChild(empty); return;
   }
-  if (currentListRef !== tracks) { currentListRef = tracks; renderedCount = PAGE_SIZE; }
+  // Reset paging only when the result set really changes (favoriting or re-rendering must not collapse "Show More").
+  const listKey = `${state.searchQuery || ''}|${state.searchScope || ''}|${tracks.length}|${tracks[0]?.id || ''}`;
+  if (currentListKey !== listKey) { currentListKey = listKey; renderedCount = PAGE_SIZE; }
   const isSearching = Boolean(state.searchQuery && state.searchQuery.trim()), allTrackIds = tracks.map((t) => t.id).filter(Boolean);
 
   if (isSearching) {

@@ -4,6 +4,7 @@ import { audioEl } from '../../audio/engine.js';
 import { createIcon } from '../../ui/icons.js';
 
 let lastNonZeroVolume = 0.8;
+const volumeInstances = new Set(); // keeps dock + wave sliders in step
 let persistTimer = null;
 
 export function getVolumeIconName(vol) {
@@ -68,6 +69,7 @@ export function createVolumeControl({ variant = 'dock', showPercent = true } = {
     state.volume = clamped;
     audioEl.volume = clamped;
     syncUi(clamped);
+    for (const inst of volumeInstances) { if (!inst.wrap.isConnected) { volumeInstances.delete(inst); continue; } if (inst.wrap !== wrap) inst.syncUi(clamped); }
     scheduleVolumePersist(250);
   }
 
@@ -82,6 +84,8 @@ export function createVolumeControl({ variant = 'dock', showPercent = true } = {
   });
 
   syncUi(initialVol);
+  volumeInstances.add({ wrap, syncUi });
+  while (volumeInstances.size > 6) volumeInstances.delete(volumeInstances.values().next().value);
 
   wrap.appendChild(muteBtn);
   wrap.appendChild(slider);

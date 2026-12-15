@@ -75,3 +75,34 @@ button,input,select,textarea,pre{font-family:var(--font-primary,"Quicksand",-app
 @keyframes adiophileSyncSpin {
   to { transform: rotate(360deg); }
 }
+
+/* Inputs, lyrics and the inspector must stay selectable/copyable (the global rule disables selection) */
+input,textarea,select,pre,.wave-lyrics-panel,.spotify-lyric-line,.inspector-modal,.inspector-modal *{user-select:text;-webkit-user-select:text}
+button,.rail-btn,.track-item{user-select:none;-webkit-user-select:none}
+:focus-visible{outline:2px solid rgba(196,155,255,.85);outline-offset:2px}
+input:focus-visible,textarea:focus-visible{outline-offset:0}
+/* Update notice pill: clickable, no sync spinner */
+.update-notice-pill{align-self:flex-start;cursor:pointer}
+.update-notice-pill::before{content:none!important;animation:none!important}
+/* Keep the window draggable while the full-screen Wave player covers the drag region */
+.wave-screen::before{content:'';position:absolute;top:0;left:0;right:0;height:28px;-webkit-app-region:drag;z-index:1}
+/* Toasts */
+.toast-host{position:fixed;left:50%;bottom:128px;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;z-index:300;pointer-events:none;max-width:min(520px,calc(100vw - 32px))}
+.toast{pointer-events:auto;display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:14px;background:rgba(26,22,36,.96);border:1px solid rgba(196,155,255,.28);color:var(--text-main);font-size:13px;font-weight:600;box-shadow:0 14px 36px rgba(0,0,0,.55);backdrop-filter:blur(14px);animation:toastIn .16s ease-out both}
+.toast-error{border-color:rgba(239,83,80,.55)}
+.toast.is-leaving{opacity:0;transform:translateY(6px);transition:opacity .16s ease,transform .16s ease}
+.toast-msg{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.toast-action{background:rgba(196,155,255,.18);border:1px solid rgba(196,155,255,.4);color:#e9d8ff;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:700;cursor:pointer}
+.toast-action:hover{background:rgba(196,155,255,.3)}
+.toast-close{background:none;border:0;color:var(--text-dim);font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+/* Shortcut cheat sheet */
+.shortcuts-overlay{position:fixed;inset:0;z-index:400;background:rgba(6,3,12,.62);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px}
+.shortcuts-card{width:min(560px,100%);max-height:calc(100vh - 40px);overflow-y:auto;background:rgba(20,16,30,.98);border:1px solid rgba(196,155,255,.25);border-radius:22px;padding:22px 24px;box-shadow:0 30px 80px rgba(0,0,0,.7)}
+.shortcuts-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.shortcuts-title{font-size:17px;font-weight:700;color:var(--text-main)}
+.shortcuts-group{margin-top:14px}
+.shortcuts-group-title{font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--text-dim);margin-bottom:6px}
+.shortcuts-row{display:flex;align-items:center;gap:14px;padding:5px 0;font-size:13px;color:var(--text-main)}
+.shortcuts-row kbd{flex:0 0 190px;font-family:inherit;font-size:12px;font-weight:700;color:#e9d8ff;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:3px 8px}
+@media (prefers-reduced-motion:reduce){.toast{animation:none}}

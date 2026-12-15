@@ -1,15 +1,15 @@
 import { state, notify, persistAdiophileState } from '../../state/store.js';
-import { clearQueue, clearPlaybackContext, preloadNextTrack, disposeAudioEngine, initAudioEngine } from '../../audio/engine.js';
+import { clearQueue, clearPlaybackContext, preloadNextTrack, disposeAudioEngine, initAudioEngine, setReplayGainMode, listAudioOutputs, setAudioOutput, startSleepTimer, cancelSleepTimer, getSleepTimerRemainingSec } from '../../audio/engine.js';
 import { resetTracksPagination } from '../home/homeView.js';
 import { createIcon } from '../../ui/icons.js';
 
-const TAB_DEFS = [['home', 'Tracks'], ['albums', 'Albums'], ['playlists', 'Playlists']];
+const TAB_DEFS = [['home', 'Tracks'], ['albums', 'Albums'], ['artists', 'Artists'], ['playlists', 'Playlists'], ['all-tracks', 'All Tracks']];
 const CHECK_TIMEOUT_MS = 25000, PROGRESS_THROTTLE_MS = 120;
 
 let isBusy = false, statusMessage = '', statusIsError = false, uidCounter = 0;
 let updateState = { status: 'idle', version: null, currentVersion: null, releaseNotes: '', changelog: '', percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '', checkedAt: null };
 let updateListenerBound = false, isInstallingUpdate = false, activeCheckSeq = 0, checkTimeoutId = null, lastProgressDomUpdateAt = 0;
-let mountedContainer = null, updateDescEl = null, updateControlWrapEl = null;
+let updateDescEl = null, updateControlWrapEl = null, versionPillEl = null, statusPillEl = null, changelogEl = null;
 
 const nextUid = (p) => `${p}-${++uidCounter}`;
 const stopAndReset = () => { disposeAudioEngine(); initAudioEngine(); };
@@ -101,9 +101,12 @@ function friendlyUpdateError(rawMsg = '') {
   const m = String(rawMsg || '').trim();
   if (!m) return 'Could not reach release server. Check connection and retry.';
   if (/net::ERR_INTERNET_DISCONNECTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network/i.test(m)) return 'Offline or network unreachable. Reconnect and retry.';
-  if (/404|releases\.atom|latest\.yml|latest-linux\.yml/i.test(m)) return 'No release manifest published yet for this platform.';
-  if (/403|rate limit/i.test(m)) return 'GitHub rate limit reached. Wait a moment and retry.';
-  if (/sha512|checksum|signature|code signature/i.test(m)) return 'Package verification failed. Download manually.';
+  if (/timed out/i.test(m)) return 'The update server took too long to respond. Try again.';
+  if (/latest(-mac|-linux)?\.yml|releases\.atom|\b404\b/i.test(m)) return 'No release manifest published yet for this platform.';
+  if (/\b403\b|rate limit/i.test(m)) return 'GitHub rate limit reached. Wait a moment and retry.';
+  if (/sha512|checksum|signature|code signature/i.test(m)) return window.adiophile?.platform === 'darwin' ? 'Package verification failed. macOS updates need a signed build; download manually.' : 'Package verification failed. Download manually.';
+  if (/EACCES|EPERM|EROFS|read-only|permission denied/i.test(m)) return window.adiophile?.platform === 'darwin' ? 'Cannot write to the install location. Move Adiophile to Applications and retry.' : window.adiophile?.platform === 'linux' ? 'Cannot write to the install location. Use the AppImage build or reinstall manually.' : 'Cannot write to the install location. Run the installer manually.';
+  if (window.adiophile?.platform === 'linux' && /not supported|appimage|cannot find/i.test(m)) return 'Automatic updates on Linux require the AppImage build. Download the latest release manually.';
   return truncateText(m.replace(/\s+/g, ' '), 120);
 }
 
@@ -157,18 +160,61 @@ function getUpdateDescription() {
   }
 }
 
-function patchProgressDomOnly() {
+function syncUpdateSectionDom({ progressOnly = false } = {}) {
   if (!updateDescEl || !updateControlWrapEl || !updateDescEl.isConnected || !updateControlWrapEl.isConnected) return false;
-  if (updateState.status !== 'downloading') return false;
+
+  const st = updateState.status;
   const pct = Math.max(0, Math.min(100, Number(updateState.percent) || 0));
+  const isDevMode = st === 'dev-mode';
+  const isDownloaded = st === 'downloaded';
+  const isDownloading = st === 'downloading';
+  const isAvailable = st === 'available';
+  const isChecking = st === 'checking';
+  const isError = st === 'error';
+  const disabled = isDevMode || isInstallingUpdate || isChecking || isDownloading;
+
   const fill = updateControlWrapEl.querySelector('.update-progress-fill');
   const meter = updateControlWrapEl.querySelector('.update-progress-track');
   const btn = updateControlWrapEl.querySelector('button');
   if (!fill || !meter || !btn) return false;
-  fill.style.width = `${pct}%`;
-  meter.setAttribute('aria-valuenow', String(pct));
-  btn.textContent = `Downloading ${pct}%`;
+
+  const meterPct = isDownloaded ? 100 : isDownloading ? pct : 0;
+  fill.style.width = `${meterPct}%`;
+  meter.setAttribute('aria-valuenow', String(meterPct));
   updateDescEl.textContent = getUpdateDescription();
+
+  btn.disabled = disabled;
+  btn.className = `small-pill-btn no-drag ${(isDownloaded || isAvailable) ? 'active-pill' : ''}`;
+  btn.textContent = isInstallingUpdate
+    ? 'Installing…'
+    : isDownloaded
+      ? 'Restart & Install'
+      : isAvailable
+        ? 'Download'
+        : isDevMode
+          ? 'Dev Build'
+          : isChecking
+            ? 'Checking…'
+            : isDownloading
+              ? `Downloading ${pct}%`
+              : isError
+                ? 'Retry Check'
+                : 'Check for Updates';
+
+  if (progressOnly) return true;
+
+  if (versionPillEl && versionPillEl.isConnected) {
+    versionPillEl.textContent = getVersionPairLabel();
+  }
+  if (statusPillEl && statusPillEl.isConnected) {
+    const statusMeta = getAvailabilityStatusMeta();
+    statusPillEl.className = `settings-status-pill ${statusMeta.live ? 'is-live' : ''}`;
+    statusPillEl.textContent = statusMeta.text;
+  }
+  if (changelogEl && changelogEl.isConnected) {
+    changelogEl.textContent = getChangelogSummary();
+  }
+
   return true;
 }
 
@@ -187,9 +233,11 @@ function handleIncomingUpdateState(payload, { fromStream = false } = {}) {
     const now = Date.now(), pct = updateState.percent;
     if (pct === 0 || pct === 100 || now - lastProgressDomUpdateAt >= PROGRESS_THROTTLE_MS) {
       lastProgressDomUpdateAt = now;
-      if (patchProgressDomOnly()) return;
+      if (syncUpdateSectionDom({ progressOnly: true })) return;
     } else return;
   }
+
+  syncUpdateSectionDom({ progressOnly: false });
   notify();
 }
 
@@ -250,6 +298,16 @@ function mergeScannedTracks(scannedTracks = []) {
   });
 }
 
+const isPathInsideFolder = (filePath, folder) => {
+  if (!filePath || !folder) return false;
+  const ci = /^[a-zA-Z]:[\\/]/.test(filePath) || /^[a-zA-Z]:[\\/]/.test(folder) || filePath.includes('\\') || folder.includes('\\');
+  const norm = (p) => { const n = String(p).replace(/\\/g, '/').replace(/\/+$/, ''); return ci ? n.toLowerCase() : n; };
+  const nf = norm(filePath), nd = norm(folder);
+  return nf === nd || nf.startsWith(`${nd}/`);
+};
+// Files opened from outside the library become duplicates once the library folder contains them.
+function dropExternalsInside(folder) { state.externalTracks = (state.externalTracks || []).filter((t) => !isPathInsideFolder(t.filePath, folder)); }
+
 function pruneStaleLibraryState() {
   const validIds = new Set((state.tracks || []).map((t) => t.id));
   state.queue = (state.queue || []).filter((id) => validIds.has(id));
@@ -259,19 +317,22 @@ function pruneStaleLibraryState() {
 }
 
 function reconcilePlaybackAfterRescan(hadTrackBefore) {
-  if (!state.tracks.length) {
+  const externals = state.externalTracks || [];
+  if (!state.tracks.length && !externals.length) {
     stopAndReset();
     state.currentTrackId = null; state.currentTime = 0; state.isPlaying = false;
     return;
   }
-  if (!state.tracks.some((t) => t.id === state.currentTrackId)) {
+  if (!state.tracks.some((t) => t.id === state.currentTrackId) && !externals.some((t) => t.id === state.currentTrackId)) {
     stopAndReset();
-    state.currentTrackId = hadTrackBefore ? state.tracks[0].id : null;
+    state.currentTrackId = hadTrackBefore ? (state.tracks[0]?.id || externals[0]?.id || null) : null;
     state.currentTime = 0; state.isPlaying = false;
   }
 }
 
 function setStatus(msg, isError = false) { statusMessage = msg; statusIsError = isError; notify(); }
+// Lets app.js re-render Settings when the status banner or busy state changes (it otherwise only re-renders on library changes).
+export function getSettingsViewSignature() { return `${statusMessage}|${statusIsError ? 1 : 0}|${isBusy ? 1 : 0}`; }
 
 async function runWithBusy(actionFn, buttons = []) {
   if (isBusy) return;
@@ -279,7 +340,7 @@ async function runWithBusy(actionFn, buttons = []) {
   buttons.forEach((b) => { if (b) b.disabled = true; });
   try { await actionFn(); }
   catch (err) { setStatus(err?.message || 'Library operation failed.', true); }
-  finally { isBusy = false; buttons.forEach((b) => { if (b) b.disabled = false; }); }
+  finally { isBusy = false; buttons.forEach((b) => { if (b) b.disabled = false; }); notify(); }
 }
 
 async function runMissingFilesCheck() {
@@ -316,6 +377,7 @@ async function runUpdateCheck() {
   clearCheckTimeout();
   lastProgressDomUpdateAt = 0;
   updateState = { ...updateState, status: 'checking', percent: 0, bytesPerSecond: 0, transferred: 0, total: 0, message: '' };
+  syncUpdateSectionDom({ progressOnly: false });
   notify();
 
   checkTimeoutId = setTimeout(() => {
@@ -333,6 +395,7 @@ async function runUpdateCheck() {
       clearCheckTimeout();
       if (updateState.status === 'checking') {
         updateState = { ...updateState, status: 'idle', message: '' };
+        syncUpdateSectionDom({ progressOnly: false });
         notify();
       }
       return;
@@ -342,10 +405,12 @@ async function runUpdateCheck() {
     if (normalized.status && normalized.status !== 'checking') {
       clearCheckTimeout();
       updateState = { ...updateState, ...normalized };
+      syncUpdateSectionDom({ progressOnly: false });
       notify();
     } else if (updateState.status !== 'checking') {
       clearCheckTimeout();
       updateState = { ...updateState, ...normalized, status: updateState.status };
+      syncUpdateSectionDom({ progressOnly: false });
       notify();
     }
   } catch (err) {
@@ -364,6 +429,7 @@ async function runDownloadOrInstall() {
       return;
     }
     isInstallingUpdate = true;
+    syncUpdateSectionDom({ progressOnly: false });
     notify();
     try {
       const ok = await window.adiophile.installUpdate();
@@ -381,9 +447,11 @@ async function runDownloadOrInstall() {
   if (typeof window.adiophile.downloadUpdate === 'function') {
     lastProgressDomUpdateAt = 0;
     updateState = { ...updateState, status: 'downloading', percent: Math.max(0, Number(updateState.percent) || 0), message: '' };
+    syncUpdateSectionDom({ progressOnly: false });
     notify();
     try {
-      await window.adiophile.downloadUpdate();
+      const next = await window.adiophile.downloadUpdate();
+      if (next && typeof next === 'object' && next.status && next.status !== 'downloading') handleIncomingUpdateState(next, { fromStream: true });
     } catch (err) {
       handleIncomingUpdateState({ status: 'error', message: err?.message || 'Download failed.' }, { fromStream: true });
     }
@@ -455,7 +523,6 @@ function buildUpdateControl() {
 }
 
 export function renderSettingsView(container) {
-  mountedContainer = container;
   if (typeof state.gaplessEnabled !== 'boolean') state.gaplessEnabled = true;
   const autoUpdatesOn = getAutoUpdateEnabled();
   ensureVisibleTabsSafe();
@@ -486,7 +553,7 @@ export function renderSettingsView(container) {
       if (!window.adiophile?.scanFolder) return void setStatus('Music folder scanner unavailable in this build.', true);
       const hadTrackBefore = Boolean(state.currentTrackId);
       const scanned = await window.adiophile.scanFolder(state.musicFolder);
-      state.tracks = mergeScannedTracks(scanned);
+      state.tracks = mergeScannedTracks(scanned); dropExternalsInside(state.musicFolder);
       pruneStaleLibraryState();
       reconcilePlaybackAfterRescan(hadTrackBefore);
       resetTracksPagination(); preloadNextTrack(); persistAdiophileState({ includeTracks: true });
@@ -508,9 +575,9 @@ export function renderSettingsView(container) {
     if (res && res.folderPath) {
       stopAndReset();
       state.musicFolder = res.folderPath; state.hasCompletedSetup = true;
-      state.tracks = mergeScannedTracks(res.tracks || []);
+      state.tracks = mergeScannedTracks(res.tracks || []); dropExternalsInside(res.folderPath);
       pruneStaleLibraryState();
-      state.currentTrackId = state.tracks[0]?.id || null; state.currentTime = 0; state.isPlaying = false;
+      state.currentTrackId = state.tracks[0]?.id || (state.externalTracks || [])[0]?.id || null; state.currentTime = 0; state.isPlaying = false;
       clearPlaybackContext(); resetTracksPagination(); persistAdiophileState({ includeTracks: true });
       setStatus(`Loaded folder "${res.folderPath}" (${state.tracks.length} tracks).`, false);
     }
@@ -558,11 +625,11 @@ export function renderSettingsView(container) {
     state.gaplessEnabled = !state.gaplessEnabled;
     gaplessSwitch.classList.toggle('on', state.gaplessEnabled);
     gaplessSwitch.setAttribute('aria-checked', String(state.gaplessEnabled));
-    preloadNextTrack(); persistAdiophileState(); notify();
+    preloadNextTrack(); persistAdiophileState({ includeTracks: false }); notify();
   });
   const { row: gaplessCard } = createSettingRow({
     labelText: 'Gapless Track Handoff',
-    subText: 'Preload upcoming audio for smoother transitions',
+    subText: 'Hands off to the next track just before the end (shortens the gap; not sample-accurate)',
     control: gaplessSwitch,
     labelId: gaplessLabelId
   });
@@ -570,14 +637,36 @@ export function renderSettingsView(container) {
   const queuedLen = Array.isArray(state.queue) ? state.queue.length : 0;
   const hasScoped = Array.isArray(state.activeContextTrackIds) && state.activeContextTrackIds.length > 0;
   const clearQueueBtn = document.createElement('button'); clearQueueBtn.type = 'button'; clearQueueBtn.className = 'small-pill-btn no-drag'; clearQueueBtn.textContent = 'Reset Queue & Scope';
-  clearQueueBtn.addEventListener('click', () => { clearQueue(); clearPlaybackContext(); persistAdiophileState(); notify(); });
+  clearQueueBtn.addEventListener('click', () => { clearQueue({ silent: true }); clearPlaybackContext(); persistAdiophileState({ includeTracks: false }); notify(); });
   const { row: queueCard } = createSettingRow({
     labelText: 'Session Queue & Scope',
     subText: `${queuedLen} queued · ${hasScoped ? 'Playlist/filter scoped' : 'Full library order'}`,
     control: clearQueueBtn
   });
 
-  frame.append(gaplessCard, queueCard);
+  const mkSelect = (options, value, onChange, label) => {
+    const s = document.createElement('select'); s.className = 'playlist-sort-select no-drag'; s.setAttribute('aria-label', label);
+    options.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; if (String(v) === String(value)) o.selected = true; s.appendChild(o); });
+    s.addEventListener('change', (e) => onChange(e.target.value)); return s;
+  };
+  const save = () => { persistAdiophileState({ includeTracks: false }); };
+  const { row: crossfadeCard } = createSettingRow({
+    labelText: 'Crossfade', subText: 'Overlap the end of a track with the start of the next',
+    control: mkSelect([[0, 'Off'], [2, '2 s'], [4, '4 s'], [6, '6 s'], [8, '8 s'], [12, '12 s']], Number(state.crossfadeSec) || 0, (v) => { state.crossfadeSec = Number(v) || 0; save(); notify(); }, 'Crossfade length')
+  });
+  const { row: rgCard } = createSettingRow({
+    labelText: 'Volume Normalization (ReplayGain)', subText: 'Uses ReplayGain tags so albums play at similar loudness. Only attenuates; louder boosts are capped by the player volume.',
+    control: mkSelect([['off', 'Off'], ['track', 'Track gain'], ['album', 'Album gain']], state.replayGainMode || 'off', (v) => { setReplayGainMode(v); save(); notify(); }, 'ReplayGain mode')
+  });
+  const outSelect = mkSelect([['', 'System default']], state.audioOutputId || '', (v) => { setAudioOutput(v).then((ok) => { if (!ok) { statusMessage = 'Could not switch output device.'; statusIsError = true; } save(); notify(); }); }, 'Audio output device');
+  listAudioOutputs().then((devs) => { if (!outSelect.isConnected && !devs.length) return; devs.forEach((d) => { if (d.id === '' || Array.from(outSelect.options).some((o) => o.value === d.id)) return; const o = document.createElement('option'); o.value = d.id; o.textContent = d.label; if (d.id === state.audioOutputId) o.selected = true; outSelect.appendChild(o); }); });
+  const { row: outCard } = createSettingRow({ labelText: 'Output Device', subText: 'Choose where audio plays', control: outSelect });
+  const sleepLeft = getSleepTimerRemainingSec();
+  const { row: sleepCard } = createSettingRow({
+    labelText: 'Sleep Timer', subText: sleepLeft ? `Stops in ${Math.ceil(sleepLeft / 60)} min (fades out)` : 'Fade out and pause after a set time',
+    control: mkSelect([[0, sleepLeft ? 'Cancel timer' : 'Off'], [15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '90 min'], [120, '2 hours']], 0, (v) => { Number(v) > 0 ? startSleepTimer(Number(v)) : cancelSleepTimer(); notify(); }, 'Sleep timer')
+  });
+  frame.append(gaplessCard, crossfadeCard, rgCard, outCard, sleepCard, queueCard);
   panel.appendChild(frame);
 
   panel.appendChild(createSectionHeader('Interface', 'Rail Navigation'));
@@ -607,7 +696,7 @@ export function renderSettingsView(container) {
       state.visibleTabs[key] = !enabled;
       ensureVisibleTabsSafe();
       if (state.route === key && state.visibleTabs[key] === false) state.route = 'settings';
-      persistAdiophileState(); notify();
+      persistAdiophileState({ includeTracks: false }); notify();
     });
     togglesRow.appendChild(chip);
   });
@@ -630,7 +719,7 @@ export function renderSettingsView(container) {
     setAutoUpdateEnabled(nextVal);
     autoUpdateSwitch.classList.toggle('on', nextVal);
     autoUpdateSwitch.setAttribute('aria-checked', String(nextVal));
-    persistAdiophileState();
+    persistAdiophileState({ includeTracks: false });
     notify();
   });
   const { row: autoUpdateCard } = createSettingRow({
@@ -650,20 +739,19 @@ export function renderSettingsView(container) {
   updateDescEl = updateSub;
 
   const updateTopRow = document.createElement('div'); updateTopRow.className = 'param-title-row';
-  const versionPill = document.createElement('span'); versionPill.className = 'settings-status-pill';
-  versionPill.textContent = getVersionPairLabel();
+  versionPillEl = document.createElement('span'); versionPillEl.className = 'settings-status-pill';
+  versionPillEl.textContent = getVersionPairLabel();
   const statusMeta = getAvailabilityStatusMeta();
-  const statusPill = document.createElement('span'); statusPill.className = `settings-status-pill ${statusMeta.live ? 'is-live' : ''}`;
-  statusPill.textContent = statusMeta.text;
-  updateTopRow.append(updateLabel, versionPill, statusPill);
+  statusPillEl = document.createElement('span'); statusPillEl.className = `settings-status-pill ${statusMeta.live ? 'is-live' : ''}`;
+  statusPillEl.textContent = statusMeta.text;
+  updateTopRow.append(updateLabel, versionPillEl, statusPillEl);
 
-  const changelogEl = document.createElement('div');
+  changelogEl = document.createElement('div');
   changelogEl.className = 'param-sub';
   changelogEl.textContent = getChangelogSummary();
 
   updateInfo.replaceChildren(updateTopRow, updateSub, changelogEl);
   panel.appendChild(updateCard);
 
-  if (mountedContainer) mountedContainer.appendChild(panel);
-  else container.appendChild(panel);
+  if (container) container.replaceChildren(panel);
 }

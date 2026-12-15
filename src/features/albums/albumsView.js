@@ -1,13 +1,15 @@
 import { state, notify, persistAdiophileState, formatClock, formatCompactCount } from '../../state/store.js';
-import { playTrackById, toggleTrackFavorite, playCollectionTracks } from '../../audio/engine.js';
+import { playTrackById, toggleTrackFavorite, playCollectionTracks, resolveMediaImageSrc } from '../../audio/engine.js';
 import { renderTrackRow } from '../home/homeView.js';
 import { openTrackContextMenu } from '../home/trackOverlays.js';
-import { createIcon } from '../../ui/icons.js';
+import { createIcon, makeActivatable } from '../../ui/icons.js';
+import { showToast } from '../../ui/toast.js';
 import { runAllSearch } from '../../search/searchEngine.js';
 
 const albumMetaCache = new Map(), albumMetaInFlight = new Set(), artworkPaletteCache = new Map(), artworkPaletteInFlight = new Map(), TOP_LIMIT = 3;
 const DEFAULT_PALETTE = Object.freeze({ accent: '#c084fc', accent2: '#7c3aed', surface: 'rgba(124, 58, 237, 0.14)', surfaceStrong: 'rgba(124, 58, 237, 0.24)', border: 'rgba(196, 155, 255, 0.28)', glow: 'rgba(168, 85, 247, 0.28)' });
 
+export const SINGLES_LABEL = 'Singles & Loose Tracks', KEY_SEP = '\u241F';
 const hasAlbumTag = (track) => typeof track?.album === 'string' && track.album.trim().length > 0;
 function getDisplayTitle(track) {
   if (track?.title && String(track.title).trim()) return String(track.title).trim();
@@ -26,6 +28,7 @@ function addTracksToPlaylist(playlistId, trackIds) {
   for (const id of trackIds) if (id && !existing.has(id)) { pl.trackIds.push(id); existing.add(id); }
   try { persistAdiophileState({ includeTracks: true }); } catch { persistAdiophileState(); }
   notify();
+  showToast(`Added ${trackIds.length} ${trackIds.length === 1 ? 'track' : 'tracks'} to "${pl.name}"`, { duration: 2200 });
 }
 function buildAddAlbumToPlaylistControl(trackIds) {
   const playlists = Array.isArray(state.customPlaylists) ? state.customPlaylists : [];
@@ -41,12 +44,7 @@ function createPillIconLabel(iconName, label, { size = 13, fill = 'none' } = {})
   const wrap = document.createElement('span'); wrap.className = 'pill-icon-label';
   wrap.appendChild(createIcon(iconName, { size, fill, strokeWidth: 1.9 })); wrap.appendChild(document.createTextNode(label)); return wrap;
 }
-function resolveCoverSrc(cover) {
-  if (typeof cover !== 'string' || !cover.trim()) return '';
-  const trimmed = cover.trim();
-  if (/^(https?:|data:|blob:|file:\/\/)/i.test(trimmed)) return trimmed;
-  return trimmed.startsWith('/') ? encodeURI(`file://${trimmed}`) : '';
-}
+const resolveCoverSrc = resolveMediaImageSrc;
 function rgbToHsl(r, g, b) {
   const rn = r / 255, gn = g / 255, bn = b / 255, max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn), d = max - min, l = (max + min) / 2;
   const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
@@ -111,11 +109,17 @@ async function loadImageForSampling(coverUrl) {
   } catch (_) {}
   return new Promise((resolve) => { const img = new Image(); img.crossOrigin = 'anonymous'; img.decoding = 'async'; img.onload = () => resolve(img); img.onerror = () => resolve(null); img.src = coverUrl; });
 }
+// Palette sampling decodes full images; run at most 3 at once so a big library doesn't stall the UI.
+let paletteActive = 0; const paletteQueue = [];
+function pumpPaletteQueue() {
+  while (paletteActive < 3 && paletteQueue.length) { paletteActive += 1; const job = paletteQueue.shift(); job().finally(() => { paletteActive -= 1; pumpPaletteQueue(); }); }
+}
+function runPaletteJob(fn) { return new Promise((resolve, reject) => { paletteQueue.push(() => fn().then(resolve, reject)); pumpPaletteQueue(); }); }
 function ensureArtworkPalette(coverUrl, onReady) {
   if (!coverUrl) return DEFAULT_PALETTE;
   if (artworkPaletteCache.has(coverUrl)) return artworkPaletteCache.get(coverUrl);
   if (!artworkPaletteInFlight.has(coverUrl)) {
-    const p = (async () => { const img = await loadImageForSampling(coverUrl); const pal = img ? samplePaletteFromImage(img) : DEFAULT_PALETTE; artworkPaletteCache.set(coverUrl, pal); return pal; })().finally(() => artworkPaletteInFlight.delete(coverUrl));
+    const p = runPaletteJob(async () => { const img = await loadImageForSampling(coverUrl); const pal = img ? samplePaletteFromImage(img) : DEFAULT_PALETTE; artworkPaletteCache.set(coverUrl, pal); return pal; }).finally(() => artworkPaletteInFlight.delete(coverUrl));
     artworkPaletteInFlight.set(coverUrl, p);
   }
   if (typeof onReady === 'function') artworkPaletteInFlight.get(coverUrl).then((pal) => onReady(pal));
@@ -137,24 +141,54 @@ function getAlbumPopularityMap(albumTracks) {
   ranked.slice(0, TOP_LIMIT).forEach((t, idx) => map.set(t.id, { isPopular: true, rank: idx + 1, listens: getCommunityListens(t) }));
   return map;
 }
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const trackDir = (t) => { const fp = String(t?.filePath || '').replace(/\\/g, '/'), i = fp.lastIndexOf('/'); return (i > 0 ? fp.slice(0, i) : '').replace(/\/(?:cd|disc|disk)\s*\d+$/i, '').toLowerCase(); };
+// Album names that live in more than one folder (e.g. two different "Greatest Hits") are split by folder; others group by name only.
+let splitCache = { ref: null, len: -1, set: new Set() };
+function getSplitNames() {
+  const list = Array.isArray(state.tracks) ? state.tracks : [];
+  if (splitCache.ref === list && splitCache.len === list.length) return splitCache.set;
+  const dirs = new Map();
+  for (const t of list) { if (!hasAlbumTag(t)) continue; const n = t.album.trim(); if (!dirs.has(n)) dirs.set(n, new Set()); dirs.get(n).add(trackDir(t)); }
+  const set = new Set(); dirs.forEach((d, n) => { if (d.size > 1) set.add(n); });
+  splitCache = { ref: list, len: list.length, set }; return set;
+}
+export function resolveAlbumKey(track) {
+  if (!hasAlbumTag(track)) return SINGLES_LABEL;
+  const name = track.album.trim();
+  return getSplitNames().has(name) ? `${name}${KEY_SEP}${trackDir(track)}` : name;
+}
+const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : Infinity);
+function compareAlbumTracks(a, b) {
+  const da = Number(a.discNumber) || 0, db = Number(b.discNumber) || 0; if (da !== db) return da - db;
+  const ta = num(a.trackNumber), tb = num(b.trackNumber); if (ta !== tb) return ta === Infinity ? 1 : tb === Infinity ? -1 : ta - tb;
+  return collator.compare(String(a.filePath || a.fileName || a.title || ''), String(b.filePath || b.fileName || b.title || ''));
+}
 function groupByAlbum(tracks) {
   const map = new Map();
   for (const track of tracks) {
-    if (!hasAlbumTag(track)) continue;
-    const key = track.album.trim();
-    if (!map.has(key)) map.set(key, { albumName: key, artist: track.artist || 'Unknown Artist', cover: track.cover || '', tracks: [] });
+    const key = resolveAlbumKey(track), albumName = hasAlbumTag(track) ? track.album.trim() : SINGLES_LABEL;
+    if (!map.has(key)) map.set(key, { key, albumName, artist: '', lookupArtist: '', cover: track.cover || '', tracks: [], isSingles: key === SINGLES_LABEL });
     const entry = map.get(key); entry.tracks.push(track);
     if (!entry.cover && track.cover) entry.cover = track.cover;
   }
-  return Array.from(map.values());
+  const out = Array.from(map.values());
+  for (const e of out) {
+    e.tracks.sort(compareAlbumTracks);
+    const artists = [...new Set(e.tracks.map((t) => String(t.artist || '').trim()).filter(Boolean))];
+    e.lookupArtist = artists.length === 1 ? artists[0] : '';
+    e.artist = e.isSingles ? '' : artists.length > 1 ? 'Various Artists' : (artists[0] || 'Unknown Artist');
+  }
+  return out.sort((a, b) => Number(a.isSingles) - Number(b.isSingles));
 }
-function ensureAlbumInfoLoaded(albumName, artistName) {
-  const key = `${albumName.toLowerCase()}::${artistName.toLowerCase()}`;
-  if (albumMetaCache.has(key) || albumMetaInFlight.has(key) || !window.adiophile?.fetchAlbumInfo) return;
-  albumMetaInFlight.add(key);
+function ensureAlbumInfoLoaded(albumName, artistName, key) {
+  if (!albumName || !artistName) return;
+  const ck = `${albumName.toLowerCase()}::${artistName.toLowerCase()}`;
+  if (albumMetaCache.has(ck) || albumMetaInFlight.has(ck) || !window.adiophile?.fetchAlbumInfo) return;
+  albumMetaInFlight.add(ck);
   window.adiophile.fetchAlbumInfo(albumName, artistName)
-    .then((info) => { albumMetaCache.set(key, info || null); if (info && state.selectedAlbumKey === albumName) notify(); })
-    .catch(() => {}).finally(() => albumMetaInFlight.delete(key));
+    .then((info) => { albumMetaCache.set(ck, info || null); if (info && state.selectedAlbumKey === key) notify(); })
+    .catch(() => {}).finally(() => albumMetaInFlight.delete(ck));
 }
 function bindAlbumTrackStackEvents(stackEl, contextTrackIds) {
   if (!stackEl) return;
@@ -178,17 +212,17 @@ function bindAlbumTrackStackEvents(stackEl, contextTrackIds) {
 }
 
 export function renderAlbumsView(container, tracks) {
-  const query = String(state.searchQuery || '').trim(), albumTracks = (Array.isArray(tracks) ? tracks : []).filter(hasAlbumTag), baseAlbums = groupByAlbum(albumTracks);
+  const query = String(state.searchQuery || '').trim(), albumTracks = Array.isArray(tracks) ? tracks : [], baseAlbums = groupByAlbum(albumTracks);
   let albums = baseAlbums;
   if (query) {
-    const albumSearchEntries = baseAlbums.map((a) => ({ id: a.albumName, title: a.albumName, artist: a.artist, cover: a.cover, trackCount: a.tracks.length, _album: a }));
+    const albumSearchEntries = baseAlbums.map((a) => ({ id: a.key, title: a.albumName, artist: a.artist, cover: a.cover, trackCount: a.tracks.length, _album: a }));
     const res = runAllSearch({ tracks: albumTracks, albums: albumSearchEntries }, query, state.searchScope || 'all'), scoreByAlbum = new Map();
-    for (const g of res.groups.albums) { const name = g.item._album.albumName; scoreByAlbum.set(name, Math.max(scoreByAlbum.get(name) || 0, Number(g.score) || 0)); }
+    for (const g of res.groups.albums) { const name = g.item._album.key; scoreByAlbum.set(name, Math.max(scoreByAlbum.get(name) || 0, Number(g.score) || 0)); }
     for (const g of [...res.groups.tracks, ...res.groups.lyrics]) {
-      if (!g?.item || !hasAlbumTag(g.item)) continue;
-      const name = g.item.album.trim(); scoreByAlbum.set(name, Math.max(scoreByAlbum.get(name) || 0, (Number(g.score) || 0) * 0.7));
+      if (!g?.item) continue;
+      const name = resolveAlbumKey(g.item); scoreByAlbum.set(name, Math.max(scoreByAlbum.get(name) || 0, (Number(g.score) || 0) * 0.7));
     }
-    albums = baseAlbums.filter((a) => scoreByAlbum.has(a.albumName)).sort((a, b) => (scoreByAlbum.get(b.albumName) || 0) - (scoreByAlbum.get(a.albumName) || 0));
+    albums = baseAlbums.filter((a) => scoreByAlbum.has(a.key)).sort((a, b) => (scoreByAlbum.get(b.key) || 0) - (scoreByAlbum.get(a.key) || 0));
   }
   if (!albums.length) {
     const empty = document.createElement('div'); empty.className = 'empty-state';
@@ -196,10 +230,16 @@ export function renderAlbumsView(container, tracks) {
     container.appendChild(empty); return;
   }
 
+  // Resolve by key (fallback: plain name). A stale/removed album returns to the grid instead of silently showing another album.
+  let selectedAlbum = null;
   if (state.selectedAlbumKey) {
-    const album = albums.find((a) => a.albumName === state.selectedAlbumKey) || albums[0];
-    const cacheKey = `${album.albumName.toLowerCase()}::${album.artist.toLowerCase()}`;
-    ensureAlbumInfoLoaded(album.albumName, album.artist);
+    selectedAlbum = baseAlbums.find((a) => a.key === state.selectedAlbumKey) || baseAlbums.find((a) => a.albumName === state.selectedAlbumKey) || null;
+    if (!selectedAlbum) state.selectedAlbumKey = null;
+  }
+  if (selectedAlbum) {
+    const album = selectedAlbum;
+    const cacheKey = `${album.albumName.toLowerCase()}::${album.lookupArtist.toLowerCase()}`;
+    if (!album.isSingles) ensureAlbumInfoLoaded(album.albumName, album.lookupArtist, album.key);
     const albumInfo = albumMetaCache.get(cacheKey) || null, totalSec = album.tracks.reduce((acc, t) => acc + (t.duration || 0), 0);
     const totalListens = album.tracks.reduce((acc, t) => acc + getCommunityListens(t), 0), totalListensCompact = formatCompactCount(totalListens);
     const popMap = getAlbumPopularityMap(album.tracks);
@@ -231,7 +271,7 @@ export function renderAlbumsView(container, tracks) {
     const title = document.createElement('div'); title.className = 'album-hero-title'; title.textContent = album.albumName;
 
     const infoGrid = document.createElement('div'); infoGrid.className = 'album-info-grid';
-    [album.artist, `${album.tracks.length} tracks`, formatClock(totalSec), totalListensCompact ? `${totalListensCompact} plays` : null, albumInfo?.year ? `${albumInfo.year}` : null, albumInfo?.tags?.length ? albumInfo.tags.slice(0, 2).join(' · ') : null]
+    [album.artist, `${album.tracks.length} ${album.tracks.length === 1 ? 'track' : 'tracks'}`, formatClock(totalSec), totalListensCompact ? `${totalListensCompact} plays` : null, albumInfo?.year ? `${albumInfo.year}` : null, albumInfo?.tags?.length ? albumInfo.tags.slice(0, 2).join(' · ') : null]
       .filter(Boolean).forEach((txt) => { const span = document.createElement('span'); span.className = 'album-meta-pill'; span.textContent = txt; infoGrid.appendChild(span); });
 
     const btns = document.createElement('div'); btns.className = 'album-hero-actions';
@@ -265,6 +305,8 @@ export function renderAlbumsView(container, tracks) {
     const stack = document.createElement('div'); stack.className = 'tracks-stack'; bindAlbumTrackStackEvents(stack, albumTrackIds);
     displayedTracks.forEach((track, i) => {
       const info = popMap.get(track.id) || null, row = renderTrackRow(track, i + 1, info);
+      // Every row on an album page shares the artist and album, so show something useful instead (format/bitrate), unless artists differ.
+      { const sub = row.querySelector('.track-artist'); if (sub && album.artist !== 'Various Artists' && !album.isSingles) { const fmt = String(track.formatInfo || '').split(' ')[0]; const txt = [fmt, track.bitrate ? `${track.bitrate} kbps` : ''].filter(Boolean).join(' · '); if (txt) sub.textContent = txt; else sub.remove(); } }
       if (info?.rank) {
         const rankTag = document.createElement('span'); rankTag.className = 'album-row-rank'; rankTag.textContent = `#${info.rank}`;
         (row.querySelector('.track-title-wrap, .track-title, .track-main') || row).appendChild(rankTag);
@@ -291,7 +333,8 @@ export function renderAlbumsView(container, tracks) {
   albums.forEach((album) => {
     const safeCover = resolveCoverSrc(album.cover), initialPalette = ensureArtworkPalette(safeCover);
     const item = document.createElement('div'); item.className = 'album-item'; applyPaletteVars(item, initialPalette);
-    item.addEventListener('click', () => { state.selectedAlbumKey = album.albumName; state.albumSortByPopular = false; notify(); });
+    item.addEventListener('click', () => { state.selectedAlbumKey = album.key; state.albumSortByPopular = false; notify(); });
+    makeActivatable(item, album.albumName);
     const artBox = document.createElement('div'); artBox.className = 'album-art-box';
     const img = document.createElement('img');
     if (safeCover) { img.src = safeCover; img.style.visibility = 'visible'; } else { img.removeAttribute('src'); img.style.visibility = 'hidden'; }
@@ -300,7 +343,7 @@ export function renderAlbumsView(container, tracks) {
     const name = document.createElement('div'); name.className = 'album-name'; name.textContent = album.albumName;
     const topInAlbum = [...album.tracks].filter((t) => getCommunityListens(t) > 0).sort((a, b) => getCommunityListens(b) - getCommunityListens(a))[0];
     const sub = document.createElement('div'); sub.className = 'album-sub';
-    sub.textContent = topInAlbum ? `#1 ${getDisplayTitle(topInAlbum)} · ${album.tracks.length} tracks` : `${album.artist} · ${album.tracks.length} tracks`;
+    sub.textContent = topInAlbum ? `#1 ${getDisplayTitle(topInAlbum)} · ${album.tracks.length === 1 ? '1 track' : album.tracks.length + ' tracks'}` : (album.artist ? `${album.artist} · ` : '') + (album.tracks.length === 1 ? '1 track' : `${album.tracks.length} tracks`);
     item.append(artBox, name, sub); grid.appendChild(item);
     if (safeCover && !artworkPaletteCache.has(safeCover)) {
       ensureArtworkPalette(safeCover, (pal) => { if (item.isConnected) applyPaletteVars(item, pal); });

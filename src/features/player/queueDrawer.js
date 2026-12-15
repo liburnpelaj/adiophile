@@ -28,7 +28,7 @@ export function createQueueToggleButton({ variant = 'dock' } = {}) {
     : totalCount
       ? `Up Next (${totalCount})`
       : 'Up Next Queue';
-  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.setAttribute('aria-expanded', String(isOpen)); btn.dataset.queueToggle = '1';
 
   if (variant === 'wave') {
     btn.textContent = explicit.length ? `Queue (${explicit.length})` : 'Queue';
@@ -65,7 +65,8 @@ export function renderSharedQueueDrawer({ source = 'dock' } = {}) {
 
   const title = document.createElement('div');
   title.className = 'queue-drawer-title';
-  title.textContent = state.shuffle ? 'Up Next · Shuffle' : 'Up Next';
+  title.textContent = 'Up Next';
+  if (state.shuffle) { const chip = document.createElement('span'); chip.className = 'queue-shuffle-chip'; chip.textContent = 'Shuffle'; title.appendChild(chip); }
 
   const actions = document.createElement('div');
   actions.className = 'queue-drawer-actions';
@@ -223,6 +224,13 @@ export function renderSharedQueueDrawer({ source = 'dock' } = {}) {
       row.appendChild(durEl);
       list.appendChild(row);
     });
+  }
+
+  if (upcoming.length > 30) {
+    const more = document.createElement('div');
+    more.className = 'queue-drawer-empty queue-more-note';
+    more.textContent = `+${upcoming.length - 30} more tracks after these`;
+    list.appendChild(more);
   }
 
   if (!explicit.length && !upcoming.length) {

@@ -1,21 +1,19 @@
-import {
-  state,
-  notify,
-  formatClock,
-  formatBytes,
-  formatTotalDuration,
-  persistAdiophileState
-} from '../../state/store.js';
-import {
-  playTrackById,
-  queueTrackNext,
-  appendTrackToQueue,
-  moveQueueItem,
-  removeQueueItem,
-  clearQueue
-} from '../../audio/engine.js';
-import { enrichTracksIfNeeded } from '../../app.js';
+import { state, notify, formatClock, formatBytes, persistAdiophileState } from '../../state/store.js';
+import { playTrackById, queueTrackNext, appendTrackToQueue, releaseTrackPlayback } from '../../audio/engine.js';
 import { createIcon } from '../../ui/icons.js';
+import { showToast, showUndoToast } from '../../ui/toast.js';
+
+// app.js registers its enrichment function here (avoids a circular import back into app.js).
+let enrichHandler = null;
+export const setEnrichHandler = (fn) => { enrichHandler = typeof fn === 'function' ? fn : null; };
+// Forced refresh: existing metadata/lyrics are kept and merged, never wiped before the fetch succeeds.
+const requestEnrich = (tracks) => { try { return enrichHandler?.(tracks, { force: true }); } catch (_) { return null; } };
+
+// One global Escape handler for the inspector (per-render listeners used to pile up).
+if (typeof window !== 'undefined' && !window.__adiophileInspectorEsc) {
+  window.__adiophileInspectorEsc = true;
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.inspectorTrackId) { state.inspectorTrackId = null; notify(); } });
+}
 
 function getDisplayTitle(track) {
   if (track?.title && String(track.title).trim()) return String(track.title).trim();
@@ -95,23 +93,31 @@ export async function locateMissingTrackFile(trackId) {
   notify();
 }
 
-export function removeMissingTrack(trackId) {
+// Removes a track everywhere (library, queue, context, shuffle, selection, playlists) and stops it if it is the loaded track.
+function removeTrackFromLibrary(trackId) {
+  if (!trackId) return;
+  releaseTrackPlayback(trackId);
+  const removedTrack = state.tracks.find((t) => t.id === trackId), removedIndex = state.tracks.findIndex((t) => t.id === trackId);
+  const plSnap = (state.customPlaylists || []).map((pl) => [pl, Array.isArray(pl.trackIds) ? pl.trackIds.indexOf(trackId) : -1]).filter(([, i]) => i >= 0);
+  const queueIdx = Array.isArray(state.queue) ? state.queue.indexOf(trackId) : -1;
+  const drop = (list) => (Array.isArray(list) ? list.filter((id) => id !== trackId) : list);
   state.tracks = state.tracks.filter((t) => t.id !== trackId);
-  state.missingTrackIds = (state.missingTrackIds || []).filter((id) => id !== trackId);
-  state.queue = (state.queue || []).filter((id) => id !== trackId);
-  if (Array.isArray(state.activeContextTrackIds)) {
-    state.activeContextTrackIds = state.activeContextTrackIds.filter((id) => id !== trackId);
-  }
-  if (state.currentTrackId === trackId) {
-    state.currentTrackId = state.tracks[0]?.id || null;
-    state.isPlaying = false;
-  }
-  if (state.inspectorTrackId === trackId) {
-    state.inspectorTrackId = null;
-  }
+  state.queue = drop(state.queue); state.activeContextTrackIds = drop(state.activeContextTrackIds); state.shuffledOrder = drop(state.shuffledOrder);
+  state.missingTrackIds = drop(state.missingTrackIds); state.selectedTrackIds = drop(state.selectedTrackIds);
+  (state.customPlaylists || []).forEach((pl) => { if (Array.isArray(pl.trackIds)) pl.trackIds = drop(pl.trackIds); });
+  if (state.currentTrackId === trackId) { state.currentTrackId = state.tracks[0]?.id || null; state.currentTime = 0; state.isPlaying = false; }
+  if (state.inspectorTrackId === trackId) state.inspectorTrackId = null;
   persistAdiophileState({ includeTracks: true });
   notify();
+  if (removedTrack) showUndoToast(`Removed "${removedTrack.title || 'track'}" from library`, () => {
+    if (state.tracks.some((t) => t.id === trackId)) return;
+    state.tracks.splice(Math.min(Math.max(removedIndex, 0), state.tracks.length), 0, removedTrack);
+    plSnap.forEach(([pl, i]) => { if (!Array.isArray(pl.trackIds)) pl.trackIds = []; if (!pl.trackIds.includes(trackId)) pl.trackIds.splice(Math.min(i, pl.trackIds.length), 0, trackId); });
+    if (queueIdx >= 0 && Array.isArray(state.queue) && !state.queue.includes(trackId)) state.queue.splice(Math.min(queueIdx, state.queue.length), 0, trackId);
+    persistAdiophileState({ includeTracks: true }); notify();
+  });
 }
+export const removeMissingTrack = removeTrackFromLibrary;
 
 export function renderContextMenuOverlay() {
   if (!state.contextMenu) return null;
@@ -139,6 +145,7 @@ export function renderContextMenuOverlay() {
     btn.addEventListener('click', () => {
       state.contextMenu = null;
       onClick();
+      notify(); // always close the menu, even for actions that don't re-render on their own
     });
     menu.appendChild(btn);
   };
@@ -161,8 +168,10 @@ export function renderContextMenuOverlay() {
         () => {
           if (alreadyIn) {
             pl.trackIds = pl.trackIds.filter((id) => id !== track.id);
+            showToast(`Removed from "${pl.name}"`, { duration: 2200 });
           } else {
             pl.trackIds.push(track.id);
+            showToast(`Added to "${pl.name}"`, { duration: 2200 });
           }
           persistAdiophileState({ includeTracks: true });
           notify();
@@ -170,15 +179,12 @@ export function renderContextMenuOverlay() {
       );
     });
   } else {
-    addItem('New Playlist with Track...', () => {
-      const name = window.prompt('Playlist name:');
-      if (!name || !name.trim()) return;
-      state.customPlaylists.push({
-        id: `pl-${Date.now()}`,
-        name: name.trim(),
-        description: '',
-        trackIds: [track.id]
-      });
+    // Electron has no window.prompt(); create with a default name (rename from the Playlists view).
+    addItem('New Playlist with Track', () => {
+      const names = new Set(state.customPlaylists.map((p) => p.name));
+      let name = 'New Playlist', n = 2;
+      while (names.has(name)) name = `New Playlist ${n++}`;
+      state.customPlaylists.push({ id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name, description: '', trackIds: [track.id] });
       persistAdiophileState({ includeTracks: true });
       notify();
     });
@@ -189,34 +195,14 @@ export function renderContextMenuOverlay() {
     notify();
   });
 
-  addItem('Fetch Online Info & Lyrics', () => {
-    track.remoteMeta = null;
-    enrichTracksIfNeeded([track]);
-  });
+  addItem('Fetch Online Info & Lyrics', () => requestEnrich([track]));
 
   if (track.filePath && window.adiophile && window.adiophile.revealInFinder) {
     addItem('Reveal in Finder', () => window.adiophile.revealInFinder(track.filePath));
   }
 
   if (!isMissing) {
-    addItem(
-      'Remove from Library',
-      () => {
-        state.tracks = state.tracks.filter((t) => t.id !== track.id);
-        state.queue = (state.queue || []).filter((id) => id !== track.id);
-        if (Array.isArray(state.activeContextTrackIds)) {
-          state.activeContextTrackIds = state.activeContextTrackIds.filter((id) => id !== track.id);
-        }
-        if (state.currentTrackId === track.id) {
-          state.currentTrackId = null;
-          state.isPlaying = false;
-        }
-        if (state.inspectorTrackId === track.id) state.inspectorTrackId = null;
-        persistAdiophileState({ includeTracks: true });
-        notify();
-      },
-      true
-    );
+    addItem('Remove from Library', () => removeTrackFromLibrary(track.id), true);
   }
 
   return menu;
@@ -231,17 +217,8 @@ export function renderInspectorModal() {
   const displayArtist = getDisplayArtist(track);
   const remote = track.remoteMeta || {};
 
-  let closed = false;
-  const onKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      closeModal();
-    }
-  };
-
   const closeModal = () => {
-    if (closed) return;
-    closed = true;
-    window.removeEventListener('keydown', onKeyDown);
+    if (!state.inspectorTrackId) return;
     state.inspectorTrackId = null;
     notify();
   };
@@ -250,7 +227,6 @@ export function renderInspectorModal() {
   backdrop.className = 'modal-backdrop no-drag';
   backdrop.addEventListener('click', closeModal);
 
-  window.addEventListener('keydown', onKeyDown);
 
   const modal = document.createElement('div');
   modal.className = 'inspector-modal inspector-modal-scroll';
@@ -271,10 +247,7 @@ export function renderInspectorModal() {
   refreshBtn.className = 'small-pill-btn';
   refreshBtn.appendChild(createIconLabel('recent', 'Sync Info', { size: 13 }));
   refreshBtn.title = 'Fetch online metadata & lyrics';
-  refreshBtn.addEventListener('click', () => {
-    track.remoteMeta = null;
-    enrichTracksIfNeeded([track]);
-  });
+  refreshBtn.addEventListener('click', () => requestEnrich([track]));
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
@@ -349,141 +322,7 @@ export function renderInspectorModal() {
   return backdrop;
 }
 
+// Legacy drawer retired: the shared Up Next drawer (queueDrawer.js, hosted by the dock and Wave player) is the only one.
 export function renderQueueDrawer() {
-  if (!state.queueDrawerOpen) return null;
-
-  const queueEntries = (state.queue || [])
-    .map((id, queueIndex) => ({
-      id,
-      queueIndex,
-      track: state.tracks.find((t) => t.id === id)
-    }))
-    .filter((entry) => Boolean(entry.track));
-
-  const totalQueueSec = queueEntries.reduce(
-    (sum, entry) => sum + (Number(entry.track.duration) || 0),
-    0
-  );
-
-  const drawer = document.createElement('aside');
-  drawer.className = state.waveMode
-    ? 'queue-drawer wave-queue-drawer no-drag'
-    : 'queue-drawer no-drag';
-
-  const top = document.createElement('div');
-  top.className = 'queue-header';
-
-  const heading = document.createElement('div');
-  heading.className = 'queue-title';
-  heading.textContent = queueEntries.length
-    ? `Up Next (${queueEntries.length} · ${formatTotalDuration(totalQueueSec)})`
-    : 'Up Next (0)';
-
-  const actions = document.createElement('div');
-  actions.className = 'queue-actions';
-
-  if (queueEntries.length > 0) {
-    const clearBtn = document.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'small-pill-btn';
-    clearBtn.textContent = 'Clear';
-    clearBtn.addEventListener('click', clearQueue);
-    actions.appendChild(clearBtn);
-  }
-
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'small-pill-btn';
-  closeBtn.textContent = 'Done';
-  closeBtn.addEventListener('click', () => {
-    state.queueDrawerOpen = false;
-    notify();
-  });
-  actions.appendChild(closeBtn);
-
-  top.appendChild(heading);
-  top.appendChild(actions);
-  drawer.appendChild(top);
-
-  if (!queueEntries.length) {
-    const empty = document.createElement('div');
-    empty.className = 'queue-empty';
-    empty.textContent = 'Queue is empty. Use the menu on any track to Play Next or Add to Queue.';
-    drawer.appendChild(empty);
-    return drawer;
-  }
-
-  const list = document.createElement('div');
-  list.className = 'queue-list';
-
-  queueEntries.forEach(({ track, queueIndex }, idx) => {
-    const displayTitle = getDisplayTitle(track);
-    const displayArtist = getDisplayArtist(track);
-
-    const item = document.createElement('div');
-    item.className = 'queue-item';
-
-    const info = document.createElement('div');
-    info.className = 'queue-item-info';
-    info.title = 'Play now';
-    info.addEventListener('click', () => {
-      removeQueueItem(queueIndex);
-      playTrackById(track.id, false, state.activeContextTrackIds);
-    });
-
-    const t = document.createElement('div');
-    t.className = 'queue-item-title';
-    t.textContent = displayTitle;
-
-    const subMeta = document.createElement('div');
-    subMeta.className = 'queue-item-artist';
-    const durStr = track.durationFormatted || formatClock(track.duration);
-    subMeta.textContent = durStr ? `${displayArtist} · ${durStr}` : displayArtist;
-
-    info.appendChild(t);
-    info.appendChild(subMeta);
-
-    const ctrls = document.createElement('div');
-    ctrls.className = 'queue-item-ctrls';
-
-    const upBtn = document.createElement('button');
-    upBtn.type = 'button';
-    upBtn.className = 'queue-mini-btn';
-    upBtn.style.display = 'grid';
-    upBtn.style.placeItems = 'center';
-    upBtn.appendChild(createIcon('arrowUp', { size: 12, strokeWidth: 2 }));
-    upBtn.title = 'Move up';
-    upBtn.disabled = idx === 0;
-    upBtn.addEventListener('click', () => moveQueueItem(queueIndex, -1));
-
-    const dnBtn = document.createElement('button');
-    dnBtn.type = 'button';
-    dnBtn.className = 'queue-mini-btn';
-    dnBtn.style.display = 'grid';
-    dnBtn.style.placeItems = 'center';
-    dnBtn.appendChild(createIcon('arrowDown', { size: 12, strokeWidth: 2 }));
-    dnBtn.title = 'Move down';
-    dnBtn.disabled = idx === queueEntries.length - 1;
-    dnBtn.addEventListener('click', () => moveQueueItem(queueIndex, 1));
-
-    const rmBtn = document.createElement('button');
-    rmBtn.type = 'button';
-    rmBtn.className = 'queue-mini-btn';
-    rmBtn.style.display = 'grid';
-    rmBtn.style.placeItems = 'center';
-    rmBtn.appendChild(createIcon('close', { size: 12, strokeWidth: 2 }));
-    rmBtn.title = 'Remove from queue';
-    rmBtn.addEventListener('click', () => removeQueueItem(queueIndex));
-
-    ctrls.appendChild(upBtn);
-    ctrls.appendChild(dnBtn);
-    ctrls.appendChild(rmBtn);
-
-    item.appendChild(info);
-    item.appendChild(ctrls);
-    list.appendChild(item);
-  });
-
-  drawer.appendChild(list);
-  return drawer;
+  return null;
 }

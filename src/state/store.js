@@ -15,10 +15,10 @@ export const state = {
 
 const listeners = new Set();
 export const subscribe = (fn) => (listeners.add(fn), () => listeners.delete(fn));
-export const notify = () => listeners.forEach((fn) => fn(state));
+export const notify = () => listeners.forEach((fn) => { try { fn(state); } catch (err) { console.error('[Adiophile] store listener failed:', err); } });
 
-export const findTrackById = (trackId) => (!trackId ? null : state.tracks.find((t) => t.id === trackId) || state.externalTracks.find((t) => t.id === trackId) || null);
-export const getCurrentTrack = () => (state.currentTrackId ? findTrackById(state.currentTrackId) : null) || state.tracks[0] || state.externalTracks[0] || null;
+export const findTrackById = (trackId) => (!trackId ? null : state.tracks.find((t) => t.id === trackId) || (state.externalTracks || []).find((t) => t.id === trackId) || null);
+export const getCurrentTrack = () => (state.currentTrackId ? findTrackById(state.currentTrackId) : null) || state.tracks[0] || (state.externalTracks || [])[0] || null;
 
 export const formatClock = (sec) => (!Number.isFinite(sec) || sec <= 0 ? '0:00' : `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`);
 export function formatTotalDuration(sec) {
@@ -26,10 +26,12 @@ export function formatTotalDuration(sec) {
   const totalSec = Math.floor(sec), hours = Math.floor(totalSec / 3600), mins = Math.floor((totalSec % 3600) / 60);
   return hours > 0 ? `${hours}h ${mins}m` : mins > 0 ? `${mins}m` : `${totalSec}s`;
 }
-export const formatBytes = (bytes) => (!Number.isFinite(bytes) || bytes <= 0 ? '—' : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`);
+export const formatBytes = (bytes) => (!Number.isFinite(bytes) || bytes <= 0 ? '—' : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : bytes < 1073741824 ? `${(bytes / 1048576).toFixed(2)} MB` : `${(bytes / 1073741824).toFixed(2)} GB`);
 export function formatCompactCount(num) {
   const n = Number(num) || 0;
-  return n <= 0 ? null : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n);
+  if (n <= 0) return null;
+  const fmt = (v, suffix) => `${v.toFixed(1).replace(/\.0$/, '')}${suffix}`;
+  return n >= 999950000 ? fmt(n / 1e9, 'B') : n >= 999950 ? fmt(n / 1e6, 'M') : n >= 1e3 ? fmt(n / 1e3, 'K') : String(Math.round(n));
 }
 
 function getBasePayload() {
@@ -42,9 +44,21 @@ function getBasePayload() {
     allTracksSortDir: state.allTracksSortDir, currentTrackId: state.currentTrackId, currentTime: state.currentTime,
     volume: state.volume, shuffle: state.shuffle, repeat: state.repeat, repeatMode: state.repeatMode,
     eqBands: state.eqBands, timerMode: state.timerMode, timerMinutes: state.timerMinutes,
-    playbackSpeed: state.playbackSpeed, visibleTabs: state.visibleTabs
+    playbackSpeed: state.playbackSpeed, visibleTabs: state.visibleTabs,
+    route: ['home', 'albums', 'artists', 'playlists', 'all-tracks'].includes(state.route) ? state.route : 'home', crossfadeSec: Number(state.crossfadeSec) || 0, replayGainMode: state.replayGainMode || 'off', replayGainPreamp: Number(state.replayGainPreamp) || 0, audioOutputId: state.audioOutputId || '',
+    // Only sent once they are real booleans: an undefined key would otherwise overwrite the saved value when merged.
+    ...(typeof state.gaplessEnabled === 'boolean' ? { gaplessEnabled: state.gaplessEnabled } : {}),
+    ...(typeof state.autoUpdateEnabled === 'boolean' ? { autoUpdateEnabled: state.autoUpdateEnabled } : {})
   };
 }
 
-export const persistPlaybackState = () => window.adiophile?.saveState?.({ ...getBasePayload(), partialPlaybackOnly: true });
-export const persistAdiophileState = (options = {}) => window.adiophile?.saveState?.({ ...getBasePayload(), ...(options.includeTracks !== false ? { tracks: state.tracks } : { partialPlaybackOnly: true }) });
+function safeSave(payload) {
+  try {
+    const result = window.adiophile?.saveState?.(payload);
+    if (result && typeof result.catch === 'function') result.catch((err) => console.error('[Adiophile] saveState failed:', err));
+    return result;
+  } catch (err) { console.error('[Adiophile] saveState threw:', err); return undefined; }
+}
+
+export const persistPlaybackState = () => safeSave({ ...getBasePayload(), partialPlaybackOnly: true });
+export const persistAdiophileState = (options = {}) => safeSave({ ...getBasePayload(), ...(options.includeTracks !== false ? { tracks: state.tracks } : { partialPlaybackOnly: true }) });

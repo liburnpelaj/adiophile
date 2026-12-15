@@ -12,6 +12,7 @@ jobs:
   prepare-release:
     runs-on: ubuntu-latest
     steps:
+      # Created as a DRAFT on purpose: electron-builder (releaseType "draft") skips uploading to an already-published release.
       - name: Ensure GitHub Release exists for tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -19,7 +20,7 @@ jobs:
           REPO_NAME: ${{ github.repository }}
         run: |
           if ! gh release view "$TAG_NAME" --repo "$REPO_NAME" >/dev/null 2>&1; then
-            gh release create "$TAG_NAME" --repo "$REPO_NAME" --title "$TAG_NAME" --generate-notes
+            gh release create "$TAG_NAME" --repo "$REPO_NAME" --title "$TAG_NAME" --generate-notes --draft
           fi
 
   build:
@@ -63,3 +64,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder ${{ matrix.args }} --publish always
+
+  publish-release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+        run: gh release edit "$TAG_NAME" --repo "$REPO_NAME" --draft=false --latest

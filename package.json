@@ -1,6 +1,6 @@
 {
   "name": "adiophile",
-  "version": "1.1.8",
+  "version": "1.8.0",
   "type": "module",
   "description": "Adiophile — Electron music player",
   "homepage": "https://github.com/liburnpelaj/adiophile",
